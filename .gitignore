@@ -1,0 +1,10 @@
+node_modules/
+build/
+dist/
+coverage/
+.portable-build/
+data/wyckoff-storage.json
+.DS_Store
+*.log
+.env*
+!.env.example

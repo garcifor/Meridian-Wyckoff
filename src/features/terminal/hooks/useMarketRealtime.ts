@@ -1,0 +1,712 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { WorkspaceSection } from '../../../components/TopBar';
+import type {
+  MarketCandlesResponse,
+  MarketFullQuoteResponse,
+  MarketQuotesBatchResponse,
+} from '../../../shared/contracts/marketApi';
+import { readJsonStorage, writeJsonStorage } from '../../../shared/utils/storage';
+import type {
+  AssetProfile,
+  CandleInterval,
+  ChartPeriod,
+  FavoriteAsset,
+  FundamentalMetrics,
+  OHLCVBar,
+} from '../../../types/market';
+import {
+  appendOneSecondCandle,
+  appendRealtimeTick,
+  CANDLE_INTERVAL_OPTIONS,
+  DEFAULT_RECENT_INTERVALS,
+  DEFAULT_RECENT_PERIODS,
+  getAnalysisPeriodForInterval,
+  isSecondLevelInterval,
+  mapPeriodAndIntervalToYahoo,
+  reconcileBarsWithLivePrice,
+  reconcileRealtimeTicksWithPrice,
+  recordRecentSelection,
+  resolveAnalysisCandles,
+  resolveCompatiblePeriodAndInterval,
+  seedOneSecondCandles,
+  seedRealtimeTicks,
+  type RealtimeTick,
+} from '../../../utils/realtimeSeries';
+import { computeTechnicalSummary } from '../../../utils/technicalAnalysis';
+import {
+  mergeAssetsWithQuoteOverrides,
+  resolveActiveChartCandles,
+  type QuoteOverrideEntry,
+} from '../utils/chartSeriesResolver';
+
+const STORAGE_RECENT_PERIODS = 'meridian_recent_periods_v1';
+const STORAGE_RECENT_INTERVALS = 'meridian_recent_intervals_v1';
+
+interface UseMarketRealtimeParams {
+  baseAssets: AssetProfile[];
+  selectedTicker: string;
+  favorites: FavoriteAsset[];
+  portfolioTickers: string[];
+  activeSection: WorkspaceSection;
+}
+
+export function useMarketRealtime({
+  baseAssets,
+  selectedTicker,
+  favorites,
+  portfolioTickers,
+  activeSection,
+}: UseMarketRealtimeParams) {
+  const [quoteOverrides, setQuoteOverrides] = useState<Record<string, QuoteOverrideEntry>>({});
+  const [intradayRange, setIntradayRange] = useState<'1d' | '5d'>('1d');
+  const [chartPeriod, setChartPeriod] = useState<ChartPeriod>('6M');
+  const [candleInterval, setCandleInterval] = useState<CandleInterval>('1d');
+  const [analysisInterval, setAnalysisInterval] = useState<CandleInterval>('1d');
+  const [isLoadingCandles, setIsLoadingCandles] = useState(false);
+  const [isLoadingAnalysisCandles, setIsLoadingAnalysisCandles] = useState(false);
+  const [isLiveStreaming, setIsLiveStreaming] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+
+  const [recentPeriodsState, setRecentPeriodsState] = useState<{
+    displayed: ChartPeriod[];
+    mruOrder: ChartPeriod[];
+  }>(() =>
+    readJsonStorage(STORAGE_RECENT_PERIODS, {
+      displayed: DEFAULT_RECENT_PERIODS,
+      mruOrder: DEFAULT_RECENT_PERIODS,
+    })
+  );
+
+  const [recentIntervalsState, setRecentIntervalsState] = useState<{
+    displayed: CandleInterval[];
+    mruOrder: CandleInterval[];
+  }>(() =>
+    readJsonStorage(STORAGE_RECENT_INTERVALS, {
+      displayed: DEFAULT_RECENT_INTERVALS,
+      mruOrder: DEFAULT_RECENT_INTERVALS,
+    })
+  );
+
+  const [candlesByKey, setCandlesByKey] = useState<Record<string, OHLCVBar[]>>({});
+  const [oneSecondCandlesByTicker, setOneSecondCandlesByTicker] = useState<
+    Record<string, OHLCVBar[]>
+  >({});
+  const [realtimeTicksByTicker, setRealtimeTicksByTicker] = useState<
+    Record<string, RealtimeTick[]>
+  >({});
+
+  const realtimeTicksRef = useRef(realtimeTicksByTicker);
+  realtimeTicksRef.current = realtimeTicksByTicker;
+  const oneSecondCandlesRef = useRef(oneSecondCandlesByTicker);
+  oneSecondCandlesRef.current = oneSecondCandlesByTicker;
+
+  useEffect(() => {
+    writeJsonStorage(STORAGE_RECENT_PERIODS, recentPeriodsState);
+  }, [recentPeriodsState]);
+
+  useEffect(() => {
+    writeJsonStorage(STORAGE_RECENT_INTERVALS, recentIntervalsState);
+  }, [recentIntervalsState]);
+
+  const allAssets = useMemo<AssetProfile[]>(
+    () => mergeAssetsWithQuoteOverrides(baseAssets, quoteOverrides),
+    [baseAssets, quoteOverrides]
+  );
+
+  const selectedAsset = useMemo(
+    () =>
+      allAssets.find((a) => a.ticker.toUpperCase() === selectedTicker.toUpperCase()) ||
+      allAssets[0],
+    [allAssets, selectedTicker]
+  );
+
+  const selectedAssetRef = useRef(selectedAsset);
+  selectedAssetRef.current = selectedAsset;
+
+  const selectedRealtimeTicks = useMemo(() => {
+    const upper = selectedAsset.ticker.toUpperCase();
+    return realtimeTicksByTicker[upper] ?? seedRealtimeTicks(selectedAsset);
+  }, [realtimeTicksByTicker, selectedAsset]);
+
+  const analysisCandles = useMemo(() => {
+    const upper = selectedAsset.ticker.toUpperCase();
+    return resolveAnalysisCandles({
+      asset: selectedAsset,
+      analysisInterval,
+      candlesByKey,
+      chartPeriod,
+      candleInterval,
+      oneSecondCandles: oneSecondCandlesByTicker[upper],
+      realtimeTicks: selectedRealtimeTicks,
+    });
+  }, [
+    selectedAsset,
+    analysisInterval,
+    candlesByKey,
+    chartPeriod,
+    candleInterval,
+    oneSecondCandlesByTicker,
+    selectedRealtimeTicks,
+  ]);
+
+  const selectedSummary = useMemo(
+    () => computeTechnicalSummary(analysisCandles),
+    [analysisCandles]
+  );
+
+  const analysisIntervalMeta = useMemo(
+    () => CANDLE_INTERVAL_OPTIONS.find((o) => o.value === analysisInterval),
+    [analysisInterval]
+  );
+
+  const fetchLiveQuoteForTicker = useCallback(
+    async (ticker: string, range: '1d' | '5d', fresh = false) => {
+      const upper = ticker.toUpperCase();
+      try {
+        const resp = await fetch(
+          `/api/market/quote/${encodeURIComponent(upper)}?intradayRange=${range}${
+            fresh ? '&fresh=1' : ''
+          }`
+        );
+        if (!resp.ok) return false;
+        const data = (await resp.json()) as Partial<MarketFullQuoteResponse>;
+        if (data.source === 'live' && data.price) {
+          const livePrice = data.price;
+          const livePrevClose = data.previousClose ?? livePrice;
+          const incomingHistory =
+            data.history && data.history.length > 0 ? data.history : undefined;
+          const incomingIntraday =
+            data.intradayHistory && data.intradayHistory.length > 0
+              ? data.intradayHistory
+              : undefined;
+
+          const activeMeta = selectedAssetRef.current;
+          const assetClass =
+            activeMeta.ticker.toUpperCase() === upper ? activeMeta.assetClass : 'Acción';
+          const existingTicks = realtimeTicksRef.current[upper] ?? [];
+          if (
+            existingTicks.length === 0 ||
+            Math.abs(existingTicks[existingTicks.length - 1].price - livePrice) > 1e-6
+          ) {
+            setRealtimeTicksByTicker((prev) => ({
+              ...prev,
+              [upper]: reconcileRealtimeTicksWithPrice(prev[upper] ?? [], {
+                ticker: upper,
+                price: livePrice,
+                previousClose: livePrevClose,
+                assetClass,
+              }),
+            }));
+          }
+
+          const existing1s = oneSecondCandlesRef.current[upper];
+          if (existing1s && existing1s.length > 0) {
+            const last1s = existing1s[existing1s.length - 1];
+            const relDiff1s = Math.abs(last1s.close - livePrice) / livePrice;
+            const decimals = livePrice < 5 ? 4 : 2;
+            if (relDiff1s > 0.005) {
+              setOneSecondCandlesByTicker((prev) => ({
+                ...prev,
+                [upper]: seedOneSecondCandles(livePrice, decimals, 540),
+              }));
+            } else if (Math.abs(last1s.close - livePrice) > 1e-6) {
+              setOneSecondCandlesByTicker((prev) => ({
+                ...prev,
+                [upper]: reconcileBarsWithLivePrice(prev[upper] ?? existing1s, livePrice),
+              }));
+            }
+          }
+
+          setQuoteOverrides((prev) => {
+            const prevHist = prev[upper]?.history;
+            const resolvedHistory =
+              incomingHistory && incomingHistory.length >= 2
+                ? incomingHistory
+                : prevHist && prevHist.length >= 2
+                ? prevHist
+                : incomingHistory;
+            const resolvedIntra =
+              incomingIntraday && incomingIntraday.length > 2
+                ? incomingIntraday
+                : prev[upper]?.intradayHistory && prev[upper]!.intradayHistory!.length > 2
+                ? prev[upper]!.intradayHistory
+                : incomingIntraday ?? [];
+
+            return {
+              ...prev,
+              [upper]: {
+                price: data.price,
+                previousClose: data.previousClose,
+                change: data.change,
+                changePercent: data.changePercent,
+                dayHigh: data.dayHigh,
+                dayLow: data.dayLow,
+                week52High: data.week52High,
+                week52Low: data.week52Low,
+                volume: data.volume,
+                ...(resolvedHistory ? { history: resolvedHistory } : {}),
+                intradayHistory: resolvedIntra,
+                exchangeTimezone: data.exchangeTimezone,
+                marketTime: data.marketTime,
+                lastUpdatedAt: data.fetchedAt ?? new Date().toISOString(),
+                currency: data.currency || prev[upper]?.currency,
+                exchange: data.exchange || prev[upper]?.exchange,
+                ...(data.quoteUnit ? { quoteUnit: data.quoteUnit } : {}),
+                ...(data.fundamentals
+                  ? { fundamentals: data.fundamentals as FundamentalMetrics }
+                  : {}),
+                dataSource: 'live',
+              },
+            };
+          });
+          return true;
+        }
+      } catch {
+        // Offline or network error; keep existing data
+      }
+      return false;
+    },
+    []
+  );
+
+  const refreshTickersBatch = useCallback(
+    async (rawTickers: string[], fresh = false): Promise<boolean> => {
+      const tickers = Array.from(
+        new Set(rawTickers.map((t) => t.trim().toUpperCase()).filter(Boolean))
+      ).slice(0, 30);
+      if (tickers.length === 0) return false;
+
+      try {
+        const res = await fetch(
+          `/api/market/quotes?tickers=${encodeURIComponent(tickers.join(','))}${
+            fresh ? '&fresh=1' : ''
+          }`
+        );
+        if (!res.ok) return false;
+        const payload = (await res.json()) as Partial<MarketQuotesBatchResponse> | null;
+        if (!payload?.quotes) return false;
+        const syncIso = new Date().toISOString();
+        setQuoteOverrides((prev) => {
+          const next = { ...prev };
+          for (const [ticker, q] of Object.entries(payload.quotes!)) {
+            const existing = next[ticker];
+            const { fundamentals: qFund, ...restQuote } = q;
+            next[ticker] = {
+              ...(existing || {}),
+              ...restQuote,
+              ...(qFund ? { fundamentals: qFund as FundamentalMetrics } : {}),
+              lastUpdatedAt: syncIso,
+              ...(existing?.history ? { history: existing.history } : {}),
+              ...(existing?.intradayHistory
+                ? { intradayHistory: existing.intradayHistory }
+                : {}),
+              dataSource: 'live',
+            };
+          }
+          return next;
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    []
+  );
+
+  const applyImportedLiveProfiles = useCallback(
+    (added: AssetProfile[]) => {
+      if (added.length === 0) return;
+      setQuoteOverrides((prev) => {
+        const next = { ...prev };
+        for (const item of added) {
+          if (item.dataSource === 'live' && item.price > 0) {
+            next[item.ticker.toUpperCase()] = {
+              price: item.price,
+              previousClose: item.previousClose,
+              change: item.change,
+              changePercent: item.changePercent,
+              dayHigh: item.dayHigh,
+              dayLow: item.dayLow,
+              week52High: item.week52High,
+              week52Low: item.week52Low,
+              volume: item.volume,
+              currency: item.currency,
+              exchange: item.exchange,
+              ...(item.quoteUnit ? { quoteUnit: item.quoteUnit } : {}),
+              ...(item.fundamentals ? { fundamentals: item.fundamentals } : {}),
+              history: item.history,
+              lastUpdatedAt: item.lastUpdatedAt,
+              dataSource: 'live',
+            };
+          }
+        }
+        return next;
+      });
+      void refreshTickersBatch(
+        added.map((a) => a.ticker),
+        true
+      );
+    },
+    [refreshTickersBatch]
+  );
+
+  const syncBatchWatchlistQuotes = useCallback(
+    (favList: FavoriteAsset[]) => {
+      const ordered = [
+        ...favList.filter((f) => f.isPreferred),
+        ...favList.filter((f) => !f.isPreferred),
+      ];
+      refreshTickersBatch([
+        ...portfolioTickers,
+        'EURUSD=X',
+        ...ordered.map((f) => f.ticker),
+      ]);
+    },
+    [portfolioTickers, refreshTickersBatch]
+  );
+
+  const fetchCandlesForTicker = useCallback(
+    async (
+      ticker: string,
+      period: ChartPeriod,
+      interval: CandleInterval,
+      fresh = false
+    ) => {
+      if (isSecondLevelInterval(interval)) return;
+      if (interval === '1d' && !['10A', 'Todo'].includes(period)) return;
+      const upper = ticker.toUpperCase();
+      const { range, yahooInterval } = mapPeriodAndIntervalToYahoo(period, interval);
+      const cacheKey = `${upper}:${period}:${interval}`;
+      try {
+        const resp = await fetch(
+          `/api/market/candles/${encodeURIComponent(
+            upper
+          )}?range=${encodeURIComponent(range)}&interval=${encodeURIComponent(
+            interval === '10m' || interval === '2h' || interval === '4h' || interval === '1y'
+              ? interval
+              : yahooInterval
+          )}${fresh ? '&fresh=1' : ''}`
+        );
+        if (!resp.ok) return;
+        const data = (await resp.json()) as Partial<MarketCandlesResponse>;
+        if (data.bars && data.bars.length > 0) {
+          setCandlesByKey((prev) => ({
+            ...prev,
+            [cacheKey]: data.bars!,
+          }));
+        }
+      } catch {
+        // Offline or network error; keep fallback series
+      }
+    },
+    []
+  );
+
+  const handleChangePeriodOrInterval = useCallback(
+    (changed: { period?: ChartPeriod; interval?: CandleInterval }) => {
+      const next = resolveCompatiblePeriodAndInterval(chartPeriod, candleInterval, changed);
+      setChartPeriod(next.period);
+      setCandleInterval(next.interval);
+      if (changed.period || next.period !== chartPeriod) {
+        setRecentPeriodsState((prev) =>
+          recordRecentSelection(prev.displayed, prev.mruOrder, next.period, 5)
+        );
+      }
+      if (changed.interval || next.interval !== candleInterval) {
+        setAnalysisInterval(next.interval);
+        setRecentIntervalsState((prev) =>
+          recordRecentSelection(prev.displayed, prev.mruOrder, next.interval, 5)
+        );
+      }
+      if (['1H', '4H', '1D'].includes(next.period) && intradayRange !== '1d') {
+        setIntradayRange('1d');
+      } else if (['2D', '5D'].includes(next.period) && intradayRange !== '5d') {
+        setIntradayRange('5d');
+      }
+    },
+    [chartPeriod, candleInterval, intradayRange]
+  );
+
+  // Sync batch live quotes for favorite & portfolio tickers on startup & every 25s (10s in Carteras)
+  useEffect(() => {
+    syncBatchWatchlistQuotes(favorites);
+    if (!isLiveStreaming) return;
+    const intervalMs = activeSection === 'carteras' ? 10_000 : 25_000;
+    const timer = window.setInterval(() => {
+      syncBatchWatchlistQuotes(favorites);
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [favorites, isLiveStreaming, activeSection, syncBatchWatchlistQuotes]);
+
+  // Automatically load real 5Y history + real intraday bars whenever active asset or intradayRange changes
+  useEffect(() => {
+    const asset = selectedAssetRef.current;
+    const upper = asset.ticker.toUpperCase();
+    setRealtimeTicksByTicker((prev) => {
+      if (prev[upper] && prev[upper].length > 0) return prev;
+      return {
+        ...prev,
+        [upper]: seedRealtimeTicks(asset),
+      };
+    });
+    void fetchLiveQuoteForTicker(upper, intradayRange);
+  }, [selectedAsset.ticker, intradayRange, fetchLiveQuoteForTicker]);
+
+  // Keep fallback realtime ticks & 1s bars synchronized whenever selectedAsset.price changes
+  useEffect(() => {
+    const upper = selectedAsset.ticker.toUpperCase();
+    const price = selectedAsset.price;
+    if (!Number.isFinite(price) || price <= 0) return;
+
+    setRealtimeTicksByTicker((prev) => {
+      const existing = prev[upper];
+      if (!existing || existing.length === 0) return prev;
+      const last = existing[existing.length - 1];
+      const relDiff = Math.abs(last.price - price) / price;
+      if (relDiff <= 0.005 && selectedAsset.dataSource !== 'live') return prev;
+      if (Math.abs(last.price - price) < 1e-6) return prev;
+      return {
+        ...prev,
+        [upper]: reconcileRealtimeTicksWithPrice(existing, selectedAsset),
+      };
+    });
+
+    setOneSecondCandlesByTicker((prev) => {
+      const existing = prev[upper];
+      if (!existing || existing.length === 0) return prev;
+      const last = existing[existing.length - 1];
+      const relDiff = Math.abs(last.close - price) / price;
+      if (relDiff <= 0.005) return prev;
+      const decimals = selectedAsset.assetClass === 'Divisa' || price < 5 ? 4 : 2;
+      return {
+        ...prev,
+        [upper]: seedOneSecondCandles(price, decimals, 540),
+      };
+    });
+  }, [selectedAsset]);
+
+  // Load requested candle granularity & period whenever asset, chartPeriod, or candleInterval changes
+  useEffect(() => {
+    const upper = selectedAsset.ticker.toUpperCase();
+    if (isSecondLevelInterval(candleInterval)) {
+      const asset = selectedAssetRef.current;
+      const decimals = asset.assetClass === 'Divisa' || asset.price < 5 ? 4 : 2;
+      setOneSecondCandlesByTicker((prev) => {
+        if (prev[upper] && prev[upper].length >= 450) return prev;
+        return {
+          ...prev,
+          [upper]: seedOneSecondCandles(asset.price, decimals, 540),
+        };
+      });
+      return;
+    }
+    if (candleInterval === '1d' && !['10A', 'Todo'].includes(chartPeriod)) {
+      return;
+    }
+    let cancelled = false;
+    setIsLoadingCandles(true);
+    fetchCandlesForTicker(upper, chartPeriod, candleInterval).finally(() => {
+      if (!cancelled) setIsLoadingCandles(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedAsset.ticker, chartPeriod, candleInterval, fetchCandlesForTicker]);
+
+  // Load candles for the selected Technical Analysis timeframe whenever asset or analysisInterval changes
+  useEffect(() => {
+    const upper = selectedAsset.ticker.toUpperCase();
+    if (isSecondLevelInterval(analysisInterval)) {
+      const asset = selectedAssetRef.current;
+      const decimals = asset.assetClass === 'Divisa' || asset.price < 5 ? 4 : 2;
+      setOneSecondCandlesByTicker((prev) => {
+        if (prev[upper] && prev[upper].length >= 450) return prev;
+        return {
+          ...prev,
+          [upper]: seedOneSecondCandles(asset.price, decimals, 540),
+        };
+      });
+      setIsLoadingAnalysisCandles(false);
+      return;
+    }
+    if (analysisInterval === '1d') {
+      setIsLoadingAnalysisCandles(false);
+      return;
+    }
+    const analysisFetchPeriod = getAnalysisPeriodForInterval(analysisInterval);
+    let cancelled = false;
+    setIsLoadingAnalysisCandles(true);
+    fetchCandlesForTicker(upper, analysisFetchPeriod, analysisInterval).finally(() => {
+      if (!cancelled) setIsLoadingAnalysisCandles(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedAsset.ticker, analysisInterval, fetchCandlesForTicker]);
+
+  // Live 1-second candle stream when chart or analysis uses second-level intervals
+  useEffect(() => {
+    if (
+      (!isSecondLevelInterval(candleInterval) && !isSecondLevelInterval(analysisInterval)) ||
+      !isLiveStreaming
+    ) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      const asset = selectedAssetRef.current;
+      const upper = asset.ticker.toUpperCase();
+      const decimals = asset.assetClass === 'Divisa' || asset.price < 5 ? 4 : 2;
+      const existing =
+        oneSecondCandlesRef.current[upper] && oneSecondCandlesRef.current[upper].length > 0
+          ? oneSecondCandlesRef.current[upper]
+          : seedOneSecondCandles(asset.price, decimals, 540);
+      const next = appendOneSecondCandle(existing, asset.price, decimals, new Date(), 600);
+      setOneSecondCandlesByTicker((prev) => ({
+        ...prev,
+        [upper]: next,
+      }));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [candleInterval, analysisInterval, isLiveStreaming]);
+
+  // Real-time 5s market quote polling when live streaming is enabled
+  useEffect(() => {
+    if (!isLiveStreaming) return;
+    const timer = window.setInterval(() => {
+      const asset = selectedAssetRef.current;
+      const upper = asset.ticker.toUpperCase();
+      if (asset.dataSource === 'live' || asset.dataSource === 'catalog') {
+        void fetchLiveQuoteForTicker(upper, intradayRange);
+        if (
+          !isSecondLevelInterval(candleInterval) &&
+          (candleInterval !== '1d' || ['10A', 'Todo'].includes(chartPeriod))
+        ) {
+          void fetchCandlesForTicker(upper, chartPeriod, candleInterval);
+        }
+        const analysisFetchPeriod = getAnalysisPeriodForInterval(analysisInterval);
+        if (
+          !isSecondLevelInterval(analysisInterval) &&
+          analysisInterval !== '1d' &&
+          (analysisInterval !== candleInterval || analysisFetchPeriod !== chartPeriod)
+        ) {
+          void fetchCandlesForTicker(upper, analysisFetchPeriod, analysisInterval);
+        }
+        return;
+      }
+      const decimals = asset.assetClass === 'Divisa' || asset.price < 2 ? 4 : 2;
+      const currentTicks =
+        realtimeTicksRef.current[upper] && realtimeTicksRef.current[upper].length > 0
+          ? realtimeTicksRef.current[upper]
+          : seedRealtimeTicks(asset);
+      const nextTicks = appendRealtimeTick(
+        currentTicks,
+        asset.price,
+        decimals,
+        Math.random() - 0.5,
+        48,
+        new Date(),
+        0.0008
+      );
+      setRealtimeTicksByTicker((prev) => ({
+        ...prev,
+        [upper]: nextTicks,
+      }));
+    }, 5_000);
+
+    return () => window.clearInterval(timer);
+  }, [
+    isLiveStreaming,
+    intradayRange,
+    chartPeriod,
+    candleInterval,
+    analysisInterval,
+    fetchLiveQuoteForTicker,
+    fetchCandlesForTicker,
+  ]);
+
+  const handleResetRealtime = useCallback(() => {
+    const asset = selectedAssetRef.current;
+    void fetchLiveQuoteForTicker(asset.ticker, intradayRange, true);
+    void fetchCandlesForTicker(asset.ticker, chartPeriod, candleInterval, true);
+    if (!isSecondLevelInterval(analysisInterval) && analysisInterval !== '1d') {
+      void fetchCandlesForTicker(
+        asset.ticker,
+        getAnalysisPeriodForInterval(analysisInterval),
+        analysisInterval,
+        true
+      );
+    }
+  }, [
+    fetchLiveQuoteForTicker,
+    fetchCandlesForTicker,
+    intradayRange,
+    chartPeriod,
+    candleInterval,
+    analysisInterval,
+  ]);
+
+  const handleRefreshQuote = useCallback(async () => {
+    const asset = selectedAssetRef.current;
+    if (!asset) return;
+    setIsRefreshing(true);
+    await fetchLiveQuoteForTicker(asset.ticker, intradayRange, true);
+    setIsRefreshing(false);
+  }, [fetchLiveQuoteForTicker, intradayRange]);
+
+  const toggleStreaming = useCallback(() => setIsLiveStreaming((v) => !v), []);
+
+  const activeCandleKey = `${selectedAsset.ticker.toUpperCase()}:${chartPeriod}:${candleInterval}`;
+  const exactFetchedCandles = candlesByKey[activeCandleKey];
+
+  const { activeChartCandles, isExactRangeCandles } = useMemo(
+    () =>
+      resolveActiveChartCandles({
+        selectedAsset,
+        candleInterval,
+        chartPeriod,
+        oneSecondCandlesByTicker,
+        exactFetchedCandles,
+        selectedRealtimeTicks,
+        isLiveStreaming,
+      }),
+    [
+      selectedAsset,
+      candleInterval,
+      chartPeriod,
+      oneSecondCandlesByTicker,
+      exactFetchedCandles,
+      selectedRealtimeTicks,
+      isLiveStreaming,
+    ]
+  );
+
+  return {
+    allAssets,
+    selectedAsset,
+    selectedRealtimeTicks,
+    analysisCandles,
+    selectedSummary,
+    analysisIntervalMeta,
+    activeChartCandles,
+    isExactRangeCandles,
+    intradayRange,
+    setIntradayRange,
+    chartPeriod,
+    candleInterval,
+    analysisInterval,
+    setAnalysisInterval,
+    recentPeriods: recentPeriodsState.displayed,
+    recentIntervals: recentIntervalsState.displayed,
+    isLoadingCandles,
+    isLoadingAnalysisCandles,
+    isLiveStreaming,
+    isRefreshing,
+    fetchLiveQuoteForTicker,
+    refreshTickersBatch,
+    applyImportedLiveProfiles,
+    handleChangePeriodOrInterval,
+    handleRefreshQuote,
+    handleResetRealtime,
+    toggleStreaming,
+  };
+}

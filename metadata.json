@@ -1,0 +1,6 @@
+{
+  "name": "Meridian — Plataforma de Trading y Análisis Global",
+  "description": "Plataforma profesional de trading para análisis técnico y fundamental de activos financieros globales, con gestión de favoritos por ISIN, ticker y nombre y alertas personalizables.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

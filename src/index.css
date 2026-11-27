@@ -1,0 +1,70 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    color-scheme: dark;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Custom thin scrollbars for dense institutional workspace */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0B101B;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #1E293B;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #334155;
+}
+
+/* Prominent lateral elevator scrollbar ("ascensor") for Favorites lists */
+.favorites-elevator-scroll {
+  scrollbar-gutter: stable;
+  scrollbar-width: auto;
+  scrollbar-color: #475569 #0D1320;
+}
+
+.favorites-elevator-scroll::-webkit-scrollbar {
+  width: 11px;
+  height: 10px;
+}
+
+.favorites-elevator-scroll::-webkit-scrollbar-track {
+  background: #0D1320;
+  border-left: 1px solid #1E293B;
+}
+
+.favorites-elevator-scroll::-webkit-scrollbar-thumb {
+  background: #475569;
+  border-radius: 5px;
+  border: 2px solid #0D1320;
+  min-height: 36px;
+}
+
+.favorites-elevator-scroll::-webkit-scrollbar-thumb:hover {
+  background: #3B82F6;
+}
+
