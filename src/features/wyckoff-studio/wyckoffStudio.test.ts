@@ -14,6 +14,34 @@ import {
   evaluateRangeFootprints,
 } from './engine/indicators';
 
+import {
+  inferAssetClassForWyckoffSymbol,
+  isSyncableWyckoffAsset,
+  normalizeAssetSyncKey,
+  toMeridianTicker,
+} from './utils/assetSync';
+
+describe('Wyckoff Studio — Sincronización de Activo con Terminal', () => {
+  it('normaliza pares Binance USDT y tickers Yahoo como el mismo activo subyacente', () => {
+    assert.equal(toMeridianTicker('BTCUSDT'), 'BTC-USD');
+    assert.equal(toMeridianTicker('ETHUSDT'), 'ETH-USD');
+    assert.equal(toMeridianTicker('ITX.MC'), 'ITX.MC');
+    assert.equal(toMeridianTicker('ES=F'), 'ES=F');
+    assert.equal(normalizeAssetSyncKey('BTCUSDT'), normalizeAssetSyncKey('BTC-USD'));
+    assert.equal(normalizeAssetSyncKey('aapl'), normalizeAssetSyncKey('AAPL'));
+  });
+
+  it('omite sincronización en archivos CSV locales y clasifica clases de activo', () => {
+    assert.equal(isSyncableWyckoffAsset('CSV_MIS_DATOS', 'MIS_DATOS'), false);
+    assert.equal(isSyncableWyckoffAsset('LIVE_AAPL_1d', 'AAPL'), true);
+    assert.equal(isSyncableWyckoffAsset('PRESET_ITX_DIST', 'ITX.MC'), true);
+    assert.equal(inferAssetClassForWyckoffSymbol('BTC-USD'), 'Cripto');
+    assert.equal(inferAssetClassForWyckoffSymbol('^IBEX'), 'Índice');
+    assert.equal(inferAssetClassForWyckoffSymbol('ES=F'), 'Materia Prima');
+    assert.equal(inferAssetClassForWyckoffSymbol('ITX.MC'), 'Acción');
+  });
+});
+
 describe('Wyckoff Studio — Presets y CSV Parser', () => {
   it('genera los 6 casos de estudio del libro con velas válidas y anotaciones sugeridas', () => {
     const summaries = getWyckoffPresetSummaries();

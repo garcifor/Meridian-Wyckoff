@@ -18,7 +18,7 @@ import {
   Trash2,
   Undo2,
 } from 'lucide-react';
-import type { FavoriteAsset } from '../../../types/market';
+import type { AssetProfile, FavoriteAsset } from '../../../types/market';
 import { WyckoffCanvasChart } from '../chart/WyckoffCanvasChart';
 import {
   SETUP_OPTIONS,
@@ -48,6 +48,10 @@ import type {
   WyckoffTradePlan,
   WyckoffWorkspaceSummary,
 } from '../types';
+import {
+  isSyncableWyckoffAsset,
+  normalizeAssetSyncKey,
+} from '../utils/assetSync';
 import { exportWyckoffReportPDF } from '../utils/reportPdf';
 import { AssetSelectorModal } from './AssetSelectorModal';
 import { PointAndFigureModal } from './PointAndFigureModal';
@@ -64,8 +68,20 @@ export interface WyckoffLaunchRequest {
   requestId: number;
 }
 
+export interface WyckoffAssetSyncEvent {
+  symbol: string;
+  name: string;
+  exchange?: string;
+  currency?: string;
+  isLive: boolean;
+  workspaceKey: string;
+}
+
 interface WyckoffStudioWorkspaceProps {
   favorites: FavoriteAsset[];
+  syncedAsset: Pick<AssetProfile, 'ticker' | 'name' | 'exchange' | 'currency'>;
+  isActive: boolean;
+  onActiveAssetChange?: (asset: WyckoffAssetSyncEvent) => void;
   launchRequest?: WyckoffLaunchRequest | null;
 }
 
@@ -138,6 +154,9 @@ function htfSelectToInterval(ctxHtf: string): string {
 
 export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
   favorites,
+  syncedAsset,
+  isActive,
+  onActiveAssetChange,
   launchRequest,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -152,12 +171,26 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
   const autoRefreshTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const replayTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastLaunchIdRef = useRef<number>(-1);
+  const initializedRef = useRef<boolean>(false);
+  const syncedAssetRef = useRef(syncedAsset);
+  syncedAssetRef.current = syncedAsset;
+  const onActiveAssetChangeRef = useRef(onActiveAssetChange);
+  onActiveAssetChangeRef.current = onActiveAssetChange;
 
   const [catalog, setCatalog] = useState<WyckoffCatalogItem[]>([]);
   const [presets, setPresets] = useState<WyckoffPresetSummary[]>([]);
-  const [currentAsset, setCurrentAsset] = useState<WyckoffCurrentAsset>(INITIAL_ASSET);
-  const [symbolInput, setSymbolInput] = useState('BTCUSDT');
-  const [timeframe, setTimeframe] = useState('4h');
+  const [currentAsset, setCurrentAsset] = useState<WyckoffCurrentAsset>(() => ({
+    ...INITIAL_ASSET,
+    symbol: syncedAsset.ticker || INITIAL_ASSET.symbol,
+    name: syncedAsset.name || syncedAsset.ticker || INITIAL_ASSET.name,
+    exchange: syncedAsset.exchange || INITIAL_ASSET.exchange,
+    currency: syncedAsset.currency || INITIAL_ASSET.currency,
+  }));
+  const [symbolInput, setSymbolInput] = useState(syncedAsset.ticker || 'BTCUSDT');
+  const [timeframe, setTimeframe] = useState(() => {
+    const upper = (syncedAsset.ticker || '').toUpperCase();
+    return (upper.endsWith('USDT') || upper.endsWith('BUSD')) && !upper.includes('-') ? '4h' : '1d';
+  });
   const [visibleCandles, setVisibleCandles] = useState<WyckoffCandle[]>([]);
   const [isLoading, setIsLoading] = useState(false);
 
@@ -389,7 +422,8 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
       },
       workspaceKey: string,
       loadSuggestedByDefault = false,
-      preserveView = false
+      preserveView = false,
+      notifyParent = true
     ) => {
       if (replayActiveRef.current && !preserveView) {
         setReplayActive(false);
@@ -432,6 +466,23 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
       setSymbolInput(nextAsset.symbol);
       if (WYCKOFF_TIMEFRAMES.some((t) => t.value === tf)) setTimeframe(tf);
       setVisibleCandles(candles);
+
+      if (
+        notifyParent &&
+        !preserveView &&
+        isSyncableWyckoffAsset(workspaceKey, nextAsset.symbol) &&
+        normalizeAssetSyncKey(nextAsset.symbol) !==
+          normalizeAssetSyncKey(syncedAssetRef.current.ticker)
+      ) {
+        onActiveAssetChangeRef.current?.({
+          symbol: nextAsset.symbol,
+          name: nextAsset.name,
+          exchange: nextAsset.exchange,
+          currency: nextAsset.currency,
+          isLive: nextAsset.isLive,
+          workspaceKey,
+        });
+      }
 
       if (preserveView) {
         chartRef.current?.setData(candles, dec, false);
@@ -506,7 +557,8 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
       interval: string,
       provider: 'binance' | 'yahoo' | 'auto' = 'auto',
       silent = false,
-      suppressErrorToast = false
+      suppressErrorToast = false,
+      notifyParent = true
     ): Promise<boolean> => {
       if (!silent) {
         setIsLoading(true);
@@ -520,7 +572,7 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
         );
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Error obteniendo datos reales');
-        await applyAssetData(data, `LIVE_${data.symbol}_${interval}`, false, silent);
+        await applyAssetData(data, `LIVE_${data.symbol}_${interval}`, false, silent, notifyParent);
         if (!silent) {
           showToast(`🟢 ${data.symbol} (${interval}) actualizado (${data.source}).`);
         }
@@ -747,11 +799,30 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
         }
         await refreshJournalAndWorkspaces();
 
-        // If launched with an explicit asset request, let the launchRequest effect handle it
-        if (launchRequest && launchRequest.requestId !== lastLaunchIdRef.current) {
-          return;
+        const initialSymbol = (
+          launchRequest?.symbol ||
+          syncedAssetRef.current.ticker ||
+          'BTCUSDT'
+        ).trim();
+        if (launchRequest) {
+          lastLaunchIdRef.current = launchRequest.requestId;
         }
-        const okLive = await loadLiveMarket('BTCUSDT', '4h', 'binance', false, true);
+        const upper = initialSymbol.toUpperCase();
+        const isBinance =
+          (upper.endsWith('USDT') || upper.endsWith('BUSD') || upper.endsWith('USDC')) &&
+          !upper.includes('-');
+        const initialTf = launchRequest?.timeframe || (isBinance ? '4h' : '1d');
+        const initialProv = launchRequest?.provider || (isBinance ? 'binance' : 'auto');
+
+        initializedRef.current = true;
+        const okLive = await loadLiveMarket(
+          initialSymbol,
+          initialTf,
+          initialProv,
+          false,
+          true,
+          false
+        );
         if (!okLive && !cancelled) {
           await loadPreset('PRESET_BTC_ACC');
           showToast(
@@ -769,7 +840,7 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // React to launchRequest from Meridian (Terminal, Favoritos, Mercados, Carteras)
+  // React to launchRequest from Meridian (explicit button)
   useEffect(() => {
     if (!launchRequest || launchRequest.requestId === lastLaunchIdRef.current) return;
     lastLaunchIdRef.current = launchRequest.requestId;
@@ -779,8 +850,26 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
       !upper.includes('-');
     const tf = launchRequest.timeframe || (isBinance ? '4h' : '1d');
     const prov = launchRequest.provider || (isBinance ? 'binance' : 'auto');
-    void loadLiveMarket(launchRequest.symbol, tf, prov, false, false);
+    void loadLiveMarket(launchRequest.symbol, tf, prov, false, false, false);
   }, [launchRequest, loadLiveMarket]);
+
+  // Bidirectional sync: when user changes asset in Terminal (or any Meridian tab)
+  // and switches to Wyckoff Studio, automatically load that exact asset.
+  useEffect(() => {
+    if (!initializedRef.current || !isActive) return;
+    const targetTicker = (syncedAsset.ticker || '').trim();
+    if (!targetTicker) return;
+    if (normalizeAssetSyncKey(targetTicker) === normalizeAssetSyncKey(assetRef.current.symbol)) {
+      return;
+    }
+    const upper = targetTicker.toUpperCase();
+    const isBinance =
+      (upper.endsWith('USDT') || upper.endsWith('BUSD') || upper.endsWith('USDC')) &&
+      !upper.includes('-');
+    const tf = isBinance ? '4h' : '1d';
+    const prov = isBinance ? 'binance' : 'auto';
+    void loadLiveMarket(targetTicker, tf, prov, false, false, false);
+  }, [isActive, syncedAsset.ticker, loadLiveMarket]);
 
   // Auto-refresh interval (30s)
   useEffect(() => {

@@ -17,7 +17,10 @@ import {
   type MarketAssetSelectionCandidate,
 } from './features/watchlist';
 import {
+  inferAssetClassForWyckoffSymbol,
+  toMeridianTicker,
   WyckoffStudioWorkspace,
+  type WyckoffAssetSyncEvent,
   type WyckoffLaunchRequest,
 } from './features/wyckoff-studio';
 import type { AssetProfile, FavoriteAsset } from './types/market';
@@ -97,6 +100,37 @@ export default function App() {
       setActiveSection('terminal');
     },
     [watchlist.ensureMarketAsset, market.fetchLiveQuoteForTicker, market.intradayRange]
+  );
+
+  const handleWyckoffAssetChange = useCallback(
+    (asset: WyckoffAssetSyncEvent) => {
+      const meridianTicker = toMeridianTicker(asset.symbol);
+      if (!meridianTicker) return;
+      const existing = market.allAssets.find(
+        (a) => a.ticker.toUpperCase() === meridianTicker.toUpperCase()
+      );
+      if (existing) {
+        watchlist.setSelectedTicker(existing.ticker);
+        return;
+      }
+      const result = watchlist.ensureMarketAsset({
+        ticker: meridianTicker,
+        name: asset.name || meridianTicker,
+        exchange: asset.exchange,
+        currency: asset.currency === 'USDT' ? 'USD' : asset.currency,
+        assetClass: inferAssetClassForWyckoffSymbol(meridianTicker),
+      });
+      if (result?.isNew) {
+        void market.fetchLiveQuoteForTicker(result.ticker, market.intradayRange);
+      }
+    },
+    [
+      market.allAssets,
+      market.fetchLiveQuoteForTicker,
+      market.intradayRange,
+      watchlist.ensureMarketAsset,
+      watchlist.setSelectedTicker,
+    ]
   );
 
   const handleAddFavorite = useCallback(
@@ -196,6 +230,9 @@ export default function App() {
           <div className={activeSection === 'wyckoff' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}>
             <WyckoffStudioWorkspace
               favorites={watchlist.favorites}
+              syncedAsset={market.selectedAsset}
+              isActive={activeSection === 'wyckoff'}
+              onActiveAssetChange={handleWyckoffAssetChange}
               launchRequest={wyckoffLaunchRequest}
             />
           </div>
