@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  BookOpen,
   Check,
   Clock,
   Code2,
@@ -11,7 +12,10 @@ import {
   X,
 } from 'lucide-react';
 import type { MacroDashboardResponse } from '../../../../server/macroCava/types';
+import { getMacroGuideById } from '../data/macroCavaGuides';
 import { IndicatorCard } from './IndicatorCard';
+import { IndicatorDeepDiveModal } from './IndicatorDeepDiveModal';
+import { MacroCavaGuideModal } from './MacroCavaGuideModal';
 import { NetLiquidityChart } from './NetLiquidityChart';
 import { RegimeBanner } from './RegimeBanner';
 
@@ -42,6 +46,19 @@ export const MacroCavaView: React.FC<MacroCavaViewProps> = ({ onAnalyzeTicker })
   const [error, setError] = useState<string | null>(null);
   const [showJsonModal, setShowJsonModal] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [activeGuideId, setActiveGuideId] = useState<string | null>(null);
+  const [showFullDocModal, setShowFullDocModal] = useState(false);
+  const [fullDocFocusId, setFullDocFocusId] = useState<string | null>(null);
+
+  const activeGuide = useMemo(
+    () => (activeGuideId ? getMacroGuideById(activeGuideId) || null : null),
+    [activeGuideId]
+  );
+
+  const handleOpenFullDocument = useCallback((focusId?: string) => {
+    setFullDocFocusId(focusId || null);
+    setShowFullDocModal(true);
+  }, []);
 
   const loadDashboard = useCallback(async (isRefresh = false) => {
     try {
@@ -140,6 +157,16 @@ export const MacroCavaView: React.FC<MacroCavaViewProps> = ({ onAnalyzeTicker })
 
             <button
               type="button"
+              onClick={() => handleOpenFullDocument()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-mono font-semibold text-sky-200 transition hover:bg-sky-500/25 hover:text-white cursor-pointer"
+              title="Abrir documento completo con la guía detallada de cada indicador"
+            >
+              <BookOpen className="h-3.5 w-3.5 text-sky-300" />
+              Información
+            </button>
+
+            <button
+              type="button"
               onClick={() => setShowJsonModal(true)}
               disabled={!data?.signals_summary}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#0B101B] px-3 py-1.5 text-xs font-mono text-slate-300 transition hover:border-slate-500 hover:text-white disabled:opacity-40 cursor-pointer"
@@ -212,11 +239,13 @@ export const MacroCavaView: React.FC<MacroCavaViewProps> = ({ onAnalyzeTicker })
             <RegimeBanner
               regimeDetail={data.regime_detail}
               signalsSummary={data.signals_summary}
+              onOpenGuide={setActiveGuideId}
             />
 
             <NetLiquidityChart
               series={data.chart_series}
               components={data.net_liquidity_components}
+              onOpenGuide={setActiveGuideId}
             />
 
             <section className="space-y-3">
@@ -225,12 +254,16 @@ export const MacroCavaView: React.FC<MacroCavaViewProps> = ({ onAnalyzeTicker })
                   01 · Pilares Críticos del Semáforo Global
                 </h3>
                 <span className="text-[11px] font-mono text-slate-500">
-                  Puntuación: ALCISTA (+1) · NEUTRAL (0) · ALERTA (−1)
+                  Puntuación: ALCISTA (+1) · NEUTRAL (0) · ALERTA (−1) · Pasa el ratón sobre cada gráfico para ver la ayuda
                 </span>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {groupedIndicators.pillars.map((ind) => (
-                  <IndicatorCard key={ind.id} indicator={ind} />
+                  <IndicatorCard
+                    key={ind.id}
+                    indicator={ind}
+                    onOpenGuide={setActiveGuideId}
+                  />
                 ))}
               </div>
             </section>
@@ -246,7 +279,11 @@ export const MacroCavaView: React.FC<MacroCavaViewProps> = ({ onAnalyzeTicker })
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {groupedIndicators.macro.map((ind) => (
-                  <IndicatorCard key={ind.id} indicator={ind} />
+                  <IndicatorCard
+                    key={ind.id}
+                    indicator={ind}
+                    onOpenGuide={setActiveGuideId}
+                  />
                 ))}
               </div>
             </section>
@@ -266,6 +303,7 @@ export const MacroCavaView: React.FC<MacroCavaViewProps> = ({ onAnalyzeTicker })
                     key={ind.id}
                     indicator={ind}
                     onAnalyzeTicker={onAnalyzeTicker}
+                    onOpenGuide={setActiveGuideId}
                   />
                 ))}
               </div>
@@ -324,6 +362,21 @@ export const MacroCavaView: React.FC<MacroCavaViewProps> = ({ onAnalyzeTicker })
           </div>
         </div>
       )}
+
+      {/* Modal de explicación extensa y ejemplos de un indicador concreto */}
+      <IndicatorDeepDiveModal
+        guide={activeGuide}
+        onClose={() => setActiveGuideId(null)}
+        onSelectGuide={(id) => setActiveGuideId(id)}
+        onOpenFullDocument={(focusId) => handleOpenFullDocument(focusId)}
+      />
+
+      {/* Documento completo de referencia (botón Información) */}
+      <MacroCavaGuideModal
+        open={showFullDocModal}
+        initialSectionId={fullDocFocusId}
+        onClose={() => setShowFullDocModal(false)}
+      />
     </div>
   );
 };

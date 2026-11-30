@@ -7,15 +7,18 @@ import {
   type BusinessDay,
   type Time,
 } from 'lightweight-charts';
-import { Activity, Layers } from 'lucide-react';
+import { Activity, HelpCircle, Layers } from 'lucide-react';
 import type {
   MacroChartPoint,
   NetLiquidityComponents,
 } from '../../../../server/macroCava/types';
+import { getMacroGuideById } from '../data/macroCavaGuides';
+import { ChartHelpPopover } from './ChartHelpPopover';
 
 interface NetLiquidityChartProps {
   series: MacroChartPoint[];
   components: NetLiquidityComponents;
+  onOpenGuide?: (guideId: string) => void;
 }
 
 const RANGES = [
@@ -54,11 +57,13 @@ function timeToIsoDate(time: Time): string {
 export const NetLiquidityChart: React.FC<NetLiquidityChartProps> = ({
   series,
   components,
+  onOpenGuide,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [range, setRange] = useState<(typeof RANGES)[number]['id']>('2Y');
   const [showSma, setShowSma] = useState(true);
   const [hoveredPoint, setHoveredPoint] = useState<MacroChartPoint | null>(null);
+  const guide = getMacroGuideById('net_liquidity_chart');
 
   const filteredSeries = useMemo(() => {
     if (!series.length) return [];
@@ -247,6 +252,18 @@ export const NetLiquidityChart: React.FC<NetLiquidityChartProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {guide && onOpenGuide && (
+            <button
+              type="button"
+              onClick={() => onOpenGuide(guide.id)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 text-xs font-mono text-sky-300 transition hover:bg-sky-500/20 hover:text-white cursor-pointer"
+              title="Abrir explicación extensa y ejemplos de este gráfico"
+            >
+              <HelpCircle className="h-3.5 w-3.5" />
+              Guía
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setShowSma((prev) => !prev)}
@@ -321,10 +338,21 @@ export const NetLiquidityChart: React.FC<NetLiquidityChartProps> = ({
         </div>
       </div>
 
-      {/* Lienzo TradingView */}
-      <div className="relative px-2 py-2 bg-[#0F1523]">
-        <div ref={containerRef} className="w-full h-[410px]" />
-      </div>
+      {/* Lienzo TradingView con ventana de ayuda al pasar el ratón */}
+      {guide && onOpenGuide ? (
+        <ChartHelpPopover
+          guide={guide}
+          onOpenDeepDive={onOpenGuide}
+          placement="top-right-anchor"
+          className="relative px-2 py-2 bg-[#0F1523]"
+        >
+          <div ref={containerRef} className="w-full h-[410px]" />
+        </ChartHelpPopover>
+      ) : (
+        <div className="relative px-2 py-2 bg-[#0F1523]">
+          <div ref={containerRef} className="w-full h-[410px]" />
+        </div>
+      )}
 
       {/* Tira inferior con desglose en vivo de componentes */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-px border-t border-slate-800 bg-slate-800">

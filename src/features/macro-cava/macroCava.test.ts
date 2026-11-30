@@ -7,6 +7,11 @@ import {
 } from '../../../server/macroCava/calculator';
 import { buildSignalsPayload, evaluateGlobalRegime } from '../../../server/macroCava/signals';
 import type { DateValuePoint } from '../../../server/macroCava/types';
+import {
+  buildMacroCavaMarkdownDocument,
+  getMacroGuideById,
+  MACRO_CAVA_GUIDE_ORDER,
+} from './data/macroCavaGuides';
 
 function makeDailySeries(
   startIso: string,
@@ -106,5 +111,53 @@ describe('Indicadores Cava — Cálculos y Semáforo Global', () => {
     const lastDate = wm2ns[wm2ns.length - 1].date;
     const { m2Yoy } = computeM2YoYAligned(wm2ns, [lastDate]);
     assert.equal(Number(m2Yoy[0]!.toFixed(2)), 5.0);
+  });
+
+  it('dispone de guía extensa (≥ media página) y ejemplos para cada gráfico e indicador', () => {
+    const requiredIds = [
+      'regime_banner',
+      'net_liquidity_chart',
+      'net_liquidity',
+      'move',
+      'hy_spread',
+      'yield_curve',
+      'tnx',
+      'm2_yoy',
+      'sp500',
+      'dxy',
+      'vix',
+      'gold',
+      'btc',
+    ];
+
+    assert.equal(MACRO_CAVA_GUIDE_ORDER.length, requiredIds.length);
+
+    for (const id of requiredIds) {
+      const guide = getMacroGuideById(id);
+      assert.ok(guide, `Falta guía para ${id}`);
+      assert.ok(guide.hoverSummary.length >= 80, `Resumen hover demasiado corto en ${id}`);
+      assert.ok(guide.examples.length >= 2, `Se esperan al menos 2 ejemplos en ${id}`);
+
+      const combinedText = [
+        ...guide.whatIsIt,
+        ...guide.howItWorks,
+        guide.formulaAndData,
+        guide.signalRules.alcista,
+        guide.signalRules.neutral,
+        guide.signalRules.alerta,
+        ...guide.howToUseInTrading,
+        ...guide.examples.flatMap((e) => [e.title, e.scenario, e.reading, e.outcome]),
+        guide.synergies,
+      ].join(' ');
+      const wordCount = combinedText.trim().split(/\s+/).length;
+      assert.ok(
+        wordCount >= 280,
+        `La guía de ${id} tiene solo ${wordCount} palabras (mínimo esperado ≥ 280 ≈ media página)`
+      );
+    }
+
+    const mdDoc = buildMacroCavaMarkdownDocument();
+    assert.ok(mdDoc.includes('# Guía Completa de Indicadores Cava'));
+    assert.ok(mdDoc.length > 25_000, 'El documento recopilatorio debería superar 25.000 caracteres');
   });
 });

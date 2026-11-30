@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Gauge,
+  HelpCircle,
   ShieldAlert,
   ShieldCheck,
   XCircle,
@@ -12,10 +13,13 @@ import type {
   MacroSignalLevel,
   MacroSignalsSummary,
 } from '../../../../server/macroCava/types';
+import { getMacroGuideById } from '../data/macroCavaGuides';
+import { ChartHelpPopover } from './ChartHelpPopover';
 
 interface RegimeBannerProps {
   regimeDetail: MacroRegimeDetail;
   signalsSummary: MacroSignalsSummary;
+  onOpenGuide?: (guideId: string) => void;
 }
 
 const REGIME_STYLES: Record<
@@ -65,14 +69,99 @@ const SCORE_STEPS = [-3, -2, -1, 0, 1, 2, 3];
 export const RegimeBanner: React.FC<RegimeBannerProps> = ({
   regimeDetail,
   signalsSummary,
+  onOpenGuide,
 }) => {
   const regimeKey = regimeDetail.regime || 'NEUTRAL';
   const style = REGIME_STYLES[regimeKey] || REGIME_STYLES.NEUTRAL;
   const StatusIcon = style.Icon;
   const score = regimeDetail.score ?? 0;
   const flags = signalsSummary.backtest_flags;
+  const guide = getMacroGuideById('regime_banner');
 
   const formatScore = (val: number) => (val > 0 ? `+${val}` : `${val}`);
+
+  const scoreCard = (
+    <div
+      className={`w-full rounded-lg border border-slate-800 bg-[#0B101B]/80 p-4 ${
+        guide && onOpenGuide ? 'transition hover:border-sky-500/35 cursor-help' : ''
+      }`}
+    >
+      <div className="flex items-center justify-between mb-2">
+        <span className="inline-flex items-center gap-1.5 text-xs font-mono uppercase tracking-wider text-slate-400">
+          <Gauge className="h-3.5 w-3.5 text-slate-400" />
+          Puntuación Compuesta (3 Pilares)
+          {guide && onOpenGuide && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenGuide(guide.id);
+              }}
+              className="rounded-full p-0.5 text-slate-500 hover:bg-sky-500/15 hover:text-sky-300 cursor-pointer"
+              aria-label="Ayuda del Semáforo Global"
+            >
+              <HelpCircle className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </span>
+        <span className={`font-mono text-2xl font-bold tabular-nums ${style.scoreText}`}>
+          {formatScore(score)}
+          <span className="text-xs font-normal text-slate-500"> / +3</span>
+        </span>
+      </div>
+
+      <div className="grid grid-cols-7 gap-1 mb-3">
+        {SCORE_STEPS.map((step) => {
+          const isSelected = step === score;
+          let barColor = 'bg-slate-800';
+          if (isSelected) {
+            if (step >= 2) barColor = 'bg-emerald-400 ring-2 ring-emerald-400/40';
+            else if (step <= -2) barColor = 'bg-rose-400 ring-2 ring-rose-400/40';
+            else barColor = 'bg-amber-400 ring-2 ring-amber-400/40';
+          } else if (step <= -2) {
+            barColor = 'bg-rose-950/80';
+          } else if (step >= 2) {
+            barColor = 'bg-emerald-950/80';
+          } else {
+            barColor = 'bg-amber-950/60';
+          }
+          return (
+            <div key={step} className="flex flex-col items-center gap-1">
+              <div className={`h-2 w-full rounded-sm transition-all ${barColor}`} />
+              <span
+                className={`text-[10px] font-mono tabular-nums ${
+                  isSelected ? 'text-white font-bold' : 'text-slate-500'
+                }`}
+              >
+                {step > 0 ? `+${step}` : step}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="space-y-1.5 border-t border-slate-800/80 pt-2.5">
+        {regimeDetail.pillars.map((pillar) => {
+          const pStyle = PILLAR_BADGE[pillar.signal] || PILLAR_BADGE.NEUTRAL;
+          return (
+            <div key={pillar.id} className="flex items-center justify-between text-xs">
+              <span className="text-slate-300 font-medium">{pillar.name}</span>
+              <div className="flex items-center gap-2 font-mono tabular-nums">
+                <span
+                  className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${pStyle}`}
+                >
+                  {pillar.signal}
+                </span>
+                <span className="w-6 text-right text-slate-300 font-semibold">
+                  {formatScore(pillar.points)}
+                </span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
 
   return (
     <section
@@ -136,69 +225,13 @@ export const RegimeBanner: React.FC<RegimeBannerProps> = ({
         </div>
 
         <div className="flex flex-col gap-3 lg:min-w-[340px] lg:items-end">
-          <div className="w-full rounded-lg border border-slate-800 bg-[#0B101B]/80 p-4">
-            <div className="flex items-center justify-between mb-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-mono uppercase tracking-wider text-slate-400">
-                <Gauge className="h-3.5 w-3.5 text-slate-400" />
-                Puntuación Compuesta (3 Pilares)
-              </span>
-              <span className={`font-mono text-2xl font-bold tabular-nums ${style.scoreText}`}>
-                {formatScore(score)}
-                <span className="text-xs font-normal text-slate-500"> / +3</span>
-              </span>
-            </div>
-
-            <div className="grid grid-cols-7 gap-1 mb-3">
-              {SCORE_STEPS.map((step) => {
-                const isSelected = step === score;
-                let barColor = 'bg-slate-800';
-                if (isSelected) {
-                  if (step >= 2) barColor = 'bg-emerald-400 ring-2 ring-emerald-400/40';
-                  else if (step <= -2) barColor = 'bg-rose-400 ring-2 ring-rose-400/40';
-                  else barColor = 'bg-amber-400 ring-2 ring-amber-400/40';
-                } else if (step <= -2) {
-                  barColor = 'bg-rose-950/80';
-                } else if (step >= 2) {
-                  barColor = 'bg-emerald-950/80';
-                } else {
-                  barColor = 'bg-amber-950/60';
-                }
-                return (
-                  <div key={step} className="flex flex-col items-center gap-1">
-                    <div className={`h-2 w-full rounded-sm transition-all ${barColor}`} />
-                    <span
-                      className={`text-[10px] font-mono tabular-nums ${
-                        isSelected ? 'text-white font-bold' : 'text-slate-500'
-                      }`}
-                    >
-                      {step > 0 ? `+${step}` : step}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="space-y-1.5 border-t border-slate-800/80 pt-2.5">
-              {regimeDetail.pillars.map((pillar) => {
-                const pStyle = PILLAR_BADGE[pillar.signal] || PILLAR_BADGE.NEUTRAL;
-                return (
-                  <div key={pillar.id} className="flex items-center justify-between text-xs">
-                    <span className="text-slate-300 font-medium">{pillar.name}</span>
-                    <div className="flex items-center gap-2 font-mono tabular-nums">
-                      <span
-                        className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${pStyle}`}
-                      >
-                        {pillar.signal}
-                      </span>
-                      <span className="w-6 text-right text-slate-300 font-semibold">
-                        {formatScore(pillar.points)}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+          {guide && onOpenGuide ? (
+            <ChartHelpPopover guide={guide} onOpenDeepDive={onOpenGuide} className="w-full">
+              {scoreCard}
+            </ChartHelpPopover>
+          ) : (
+            scoreCard
+          )}
         </div>
       </div>
     </section>

@@ -2,6 +2,7 @@ import React from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
+  HelpCircle,
   Minus,
   TrendingDown,
   TrendingUp,
@@ -12,10 +13,13 @@ import type {
   MacroSignalLevel,
   MacroSparklinePoint,
 } from '../../../../server/macroCava/types';
+import { getMacroGuideById } from '../data/macroCavaGuides';
+import { ChartHelpPopover } from './ChartHelpPopover';
 
 interface IndicatorCardProps {
   indicator: MacroIndicatorCard;
   onAnalyzeTicker?: (ticker: string, title: string) => void;
+  onOpenGuide?: (guideId: string) => void;
 }
 
 const SIGNAL_STYLES: Record<
@@ -119,10 +123,12 @@ const Sparkline: React.FC<{ data: MacroSparklinePoint[]; stroke: string; id: str
 export const IndicatorCard: React.FC<IndicatorCardProps> = ({
   indicator,
   onAnalyzeTicker,
+  onOpenGuide,
 }) => {
   const signal = indicator.signal || 'NEUTRAL';
   const style = SIGNAL_STYLES[signal] || SIGNAL_STYLES.NEUTRAL;
   const hasWarnings = indicator.warnings.length > 0;
+  const guide = getMacroGuideById(indicator.id);
 
   const formattedValue =
     indicator.value !== null && indicator.value !== undefined
@@ -165,12 +171,24 @@ export const IndicatorCard: React.FC<IndicatorCardProps> = ({
       <div>
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <h4 className="truncate text-sm font-semibold text-white">{indicator.title}</h4>
               {indicator.is_pillar && (
                 <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 text-[9px] font-mono uppercase tracking-wider text-sky-300 border border-sky-500/25">
                   Pilar
                 </span>
+              )}
+              {guide && onOpenGuide && (
+                <ChartHelpPopover guide={guide} onOpenDeepDive={onOpenGuide} className="inline-flex">
+                  <button
+                    type="button"
+                    onClick={() => onOpenGuide(guide.id)}
+                    className="shrink-0 rounded-full p-0.5 text-slate-500 transition hover:bg-sky-500/15 hover:text-sky-300 cursor-pointer"
+                    aria-label={`Ayuda de ${indicator.title}`}
+                  >
+                    <HelpCircle className="h-3.5 w-3.5" />
+                  </button>
+                </ChartHelpPopover>
               )}
             </div>
             <div className="mt-0.5 flex items-center gap-2 text-[11px] text-slate-400">
@@ -247,7 +265,17 @@ export const IndicatorCard: React.FC<IndicatorCardProps> = ({
         )}
 
         <div className="mt-3">
-          <Sparkline data={indicator.sparkline} stroke={style.stroke} id={indicator.id} />
+          {guide && onOpenGuide ? (
+            <ChartHelpPopover
+              guide={guide}
+              onOpenDeepDive={onOpenGuide}
+              className="rounded-lg border border-transparent hover:border-sky-500/30 hover:bg-sky-500/[0.04] px-1 py-0.5 -mx-1 transition cursor-help"
+            >
+              <Sparkline data={indicator.sparkline} stroke={style.stroke} id={indicator.id} />
+            </ChartHelpPopover>
+          ) : (
+            <Sparkline data={indicator.sparkline} stroke={style.stroke} id={indicator.id} />
+          )}
         </div>
       </div>
 
