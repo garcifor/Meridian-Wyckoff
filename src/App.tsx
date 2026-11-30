@@ -11,6 +11,7 @@ import { usePortfolioState } from './features/portfolio';
 import { DriveConflictModal } from './features/portfolio/components/DriveConflictModal';
 import { DriveSyncSettingsModal } from './features/portfolio/components/DriveSyncSettingsModal';
 import { usePortfolioStorageSync } from './features/portfolio/hooks/usePortfolioStorageSync';
+import { MacroCavaView } from './features/macro-cava';
 import { TerminalWorkspace, useMarketRealtime } from './features/terminal';
 import {
   useWatchlistState,
@@ -28,6 +29,7 @@ import type { AssetProfile, FavoriteAsset } from './types/market';
 export default function App() {
   const [activeSection, setActiveSection] = useState<WorkspaceSection>('terminal');
   const [hasVisitedWyckoff, setHasVisitedWyckoff] = useState(false);
+  const [hasVisitedMacroCava, setHasVisitedMacroCava] = useState(false);
   const [wyckoffLaunchRequest, setWyckoffLaunchRequest] = useState<WyckoffLaunchRequest | null>(
     null
   );
@@ -37,6 +39,9 @@ export default function App() {
     if (activeSection === 'wyckoff') {
       setHasVisitedWyckoff(true);
       // Ensure Canvas recomputes dimensions after becoming visible
+      requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
+    } else if (activeSection === 'macro-cava') {
+      setHasVisitedMacroCava(true);
       requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
     }
   }, [activeSection]);
@@ -234,6 +239,20 @@ export default function App() {
               isActive={activeSection === 'wyckoff'}
               onActiveAssetChange={handleWyckoffAssetChange}
               launchRequest={wyckoffLaunchRequest}
+            />
+          </div>
+        )}
+
+        {hasVisitedMacroCava && (
+          <div className={activeSection === 'macro-cava' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}>
+            <MacroCavaView
+              onAnalyzeTicker={(ticker, title) =>
+                handleSelectMarketAsset({
+                  ticker,
+                  name: title,
+                  assetClass: inferAssetClassForWyckoffSymbol(ticker),
+                })
+              }
             />
           </div>
         )}

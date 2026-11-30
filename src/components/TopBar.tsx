@@ -5,6 +5,7 @@ import type { DriveSyncState } from '../features/portfolio/sync/driveSyncEngine'
 export type WorkspaceSection =
   | 'terminal'
   | 'wyckoff'
+  | 'macro-cava'
   | 'favoritos'
   | 'alertas'
   | 'mercados'
@@ -35,6 +36,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const navItems: Array<{ id: WorkspaceSection; label: string; mobileLabel: string }> = [
     { id: 'terminal', label: 'Terminal', mobileLabel: 'Terminal' },
     { id: 'wyckoff', label: 'Wyckoff Studio', mobileLabel: 'Wyckoff' },
+    { id: 'macro-cava', label: 'Macro Cava', mobileLabel: 'Macro' },
     { id: 'favoritos', label: `Favoritos (${favoritesCount})`, mobileLabel: 'Favoritos' },
     {
       id: 'alertas',

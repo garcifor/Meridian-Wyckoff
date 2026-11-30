@@ -4,6 +4,7 @@ dist/
 coverage/
 .portable-build/
 data/wyckoff-storage.json
+data/macro-cava-cache.json
 .DS_Store
 *.log
 .env*

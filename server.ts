@@ -7,6 +7,7 @@ import { registerCandleRoutes } from './server/routes/candles';
 import { registerDiscoverRoutes } from './server/routes/discover';
 import { registerDriveSyncRoutes } from './server/routes/driveSync';
 import { registerHealthRoutes } from './server/routes/health';
+import { registerMacroCavaRoutes } from './server/routes/macroCava';
 import { registerQuoteRoutes } from './server/routes/quotes';
 import { registerWyckoffRoutes } from './server/routes/wyckoff';
 
@@ -25,6 +26,7 @@ async function startServer() {
   registerCandleRoutes(app);
   registerDriveSyncRoutes(app);
   registerWyckoffRoutes(app);
+  registerMacroCavaRoutes(app);
 
   const httpServer = http.createServer(app);
 
