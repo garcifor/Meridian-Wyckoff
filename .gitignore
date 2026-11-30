@@ -7,5 +7,6 @@ data/wyckoff-storage.json
 data/macro-cava-cache.json
 .DS_Store
 *.log
+*.lnk
 .env*
 !.env.example
