@@ -18,6 +18,7 @@ import {
   Trash2,
   Undo2,
 } from 'lucide-react';
+import type { OperativaLaunchRequest } from '../../operativa';
 import type { AssetProfile, FavoriteAsset } from '../../../types/market';
 import {
   WyckoffCanvasChart,
@@ -97,6 +98,7 @@ interface WyckoffStudioWorkspaceProps {
   isActive: boolean;
   onActiveAssetChange?: (asset: WyckoffAssetSyncEvent) => void;
   launchRequest?: WyckoffLaunchRequest | null;
+  onSendToOperativa?: (payload: Omit<OperativaLaunchRequest, 'requestId'>) => void;
 }
 
 const DEFAULT_CONTEXT: WyckoffContextState = {
@@ -172,6 +174,7 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
   isActive,
   onActiveAssetChange,
   launchRequest,
+  onSendToOperativa,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const chartRef = useRef<WyckoffCanvasChart | null>(null);
@@ -1497,6 +1500,33 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
           >
             P&amp;F
           </button>
+
+          {onSendToOperativa && (
+            <button
+              type="button"
+              onClick={() => {
+                const entry = parseFloat(tradeInputs.entry);
+                const sl = parseFloat(tradeInputs.sl);
+                const tp1 = parseFloat(tradeInputs.tp1);
+                const tp2 = parseFloat(tradeInputs.tp2);
+                onSendToOperativa({
+                  symbol: currentAsset.symbol,
+                  name: currentAsset.name,
+                  currency: currentAsset.currency === 'USDT' ? 'USD' : currentAsset.currency,
+                  side: tradeInputs.dir === 'CORTO' ? 'SELL' : 'BUY',
+                  entry: Number.isFinite(entry) && entry > 0 ? entry : undefined,
+                  sl: Number.isFinite(sl) && sl > 0 ? sl : undefined,
+                  tp1: Number.isFinite(tp1) && tp1 > 0 ? tp1 : undefined,
+                  tp2: Number.isFinite(tp2) && tp2 > 0 ? tp2 : undefined,
+                  notes: tradeInputs.notes || `Desde Wyckoff Studio (${currentAsset.timeframe})`,
+                });
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md border border-emerald-500/45 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 cursor-pointer"
+              title="Enviar activo y niveles Entrada/SL/TP a Operativa Paper Trading"
+            >
+              <span>Operar →</span>
+            </button>
+          )}
 
           <div className="inline-flex items-center rounded-md border border-sky-500/40 bg-sky-500/10 overflow-hidden">
             <label

@@ -62,6 +62,7 @@ interface TerminalWorkspaceProps {
   onReactivateAlert: (id: string) => void;
   onDeleteAlert: (id: string) => void;
   onOpenInWyckoffStudio?: (asset: AssetProfile) => void;
+  onOpenInOperativa?: (asset: AssetProfile) => void;
 }
 
 export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
@@ -106,6 +107,7 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
   onReactivateAlert,
   onDeleteAlert,
   onOpenInWyckoffStudio,
+  onOpenInOperativa,
 }) => {
   const [terminalTab, setTerminalTab] = useState<TerminalTab>('technical');
 
@@ -224,6 +226,16 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
                 >
                   <Brain className="w-3.5 h-3.5" />
                   <span>Abrir en Wyckoff Studio →</span>
+                </button>
+              )}
+              {onOpenInOperativa && (
+                <button
+                  type="button"
+                  onClick={() => onOpenInOperativa(selectedAsset)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded text-emerald-300 hover:text-emerald-100 hover:bg-emerald-600/20 transition-colors whitespace-nowrap cursor-pointer"
+                  title="Abrir este activo en el gráfico de Operativa para lanzar órdenes Paper"
+                >
+                  <span>Operar en Paper →</span>
                 </button>
               )}
             </div>

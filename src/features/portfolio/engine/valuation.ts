@@ -111,9 +111,19 @@ export function evaluatePortfolioPosition(
     (principalMarketValueNative * (annualOngoingCostPct / 100) * (daysHeld / 365)).toFixed(4)
   );
 
-  const nativePnL = Number(
-    (nativeCurrentOrSaleValue - nativeInvested - accruedCustodyCostNative).toFixed(4)
-  );
+  const isShort = position.positionSide === 'SHORT';
+  const nativePnL = isShort
+    ? Number(
+        (
+          grossInvested -
+          nativeCurrentOrSaleValue -
+          totalUpfrontCosts -
+          accruedCustodyCostNative
+        ).toFixed(4)
+      )
+    : Number(
+        (nativeCurrentOrSaleValue - nativeInvested - accruedCustodyCostNative).toFixed(4)
+      );
   const pnlPct =
     nativeInvested > 0 ? Number(((nativePnL / nativeInvested) * 100).toFixed(2)) : 0;
 

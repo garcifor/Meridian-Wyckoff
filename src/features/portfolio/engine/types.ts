@@ -2,6 +2,9 @@ import type { AssetClass } from '../../../types/market';
 import type { PortfolioStorageLocation } from '../../../utils/portfolioStorage';
 
 export type PortfolioPositionStatus = 'active' | 'sold';
+export type PortfolioPositionSide = 'LONG' | 'SHORT';
+export type PortfolioAccountMode = 'manual' | 'paper' | 'live_broker';
+export type PortfolioPositionOrigin = 'manual' | 'paper_order' | 'broker_api';
 export type PortfolioInputMode = 'shares' | 'amount';
 export type PortfolioListFilter = 'all' | 'active' | 'sold';
 export type PortfolioBaseCurrency = 'EUR' | 'USD';
@@ -47,6 +50,9 @@ export interface PortfolioPosition {
   accruedCouponAtSale?: number;
   includedInTotals: boolean;
   notes?: string;
+  positionSide?: PortfolioPositionSide;
+  origin?: PortfolioPositionOrigin;
+  tradingOrderId?: string;
 }
 
 export interface PortfolioProfile {
@@ -55,6 +61,12 @@ export interface PortfolioProfile {
   description: string;
   pinCode: string; // 4-digit PIN
   baseCurrency: PortfolioBaseCurrency;
+  accountMode?: PortfolioAccountMode;
+  brokerProvider?: string;
+  initialCash?: number;
+  cashBalance?: number;
+  leverage?: number;
+  linkedTradingAccountId?: string;
   createdAt: string;
   updatedAt?: string;
   revision?: number;

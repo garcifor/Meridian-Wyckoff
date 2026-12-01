@@ -9,6 +9,7 @@ import { registerDriveSyncRoutes } from './server/routes/driveSync';
 import { registerHealthRoutes } from './server/routes/health';
 import { registerMacroCavaRoutes } from './server/routes/macroCava';
 import { registerQuoteRoutes } from './server/routes/quotes';
+import { registerTradingRoutes } from './server/routes/trading';
 import { registerWyckoffRoutes } from './server/routes/wyckoff';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -27,6 +28,7 @@ async function startServer() {
   registerDriveSyncRoutes(app);
   registerWyckoffRoutes(app);
   registerMacroCavaRoutes(app);
+  registerTradingRoutes(app);
 
   const httpServer = http.createServer(app);
 

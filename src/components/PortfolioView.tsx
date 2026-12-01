@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpRight,
   Briefcase,
+  FlaskConical,
   KeyRound,
   Lock,
   Plus,
@@ -62,6 +64,7 @@ interface PortfolioViewProps {
   onTogglePreferred?: (asset: AssetProfile) => void;
   onRefreshTickers?: (tickers: string[], fresh?: boolean) => Promise<boolean> | void;
   onOpenAddFavorite?: () => void;
+  onOpenOperativaAccount?: (accountId?: string) => void;
 }
 
 export const PortfolioView: React.FC<PortfolioViewProps> = ({
@@ -78,6 +81,7 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
   onTogglePreferred,
   onRefreshTickers,
   onOpenAddFavorite,
+  onOpenOperativaAccount,
 }) => {
   const [isTabUnlocked, setIsTabUnlocked] = useState(false);
   const [sessionUnlocked, setSessionUnlocked] = useState<{
@@ -91,6 +95,7 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
   const [isProfileConfigOpen, setIsProfileConfigOpen] = useState(false);
   const [deleteTargetProfile, setDeleteTargetProfile] = useState<PortfolioProfile | null>(null);
   const [listFilter, setListFilter] = useState<PortfolioListFilter>('all');
+  const [accountTypeFilter, setAccountTypeFilter] = useState<'all' | 'real' | 'paper'>('all');
   const [includeActiveInHistoricalChart, setIncludeActiveInHistoricalChart] = useState(true);
   const [isAddPositionOpen, setIsAddPositionOpen] = useState(false);
   const [sellTarget, setSellTarget] = useState<EvaluatedPortfolioPosition | null>(null);
@@ -108,10 +113,26 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
     [favorites]
   );
 
-  const activeProfile = useMemo(
-    () => profiles.find((p) => p.id === selectedProfileId) ?? profiles[0] ?? null,
-    [profiles, selectedProfileId]
+  const filteredProfiles = useMemo(() => {
+    if (accountTypeFilter === 'paper') {
+      return profiles.filter((p) => p.accountMode === 'paper');
+    }
+    if (accountTypeFilter === 'real') {
+      return profiles.filter((p) => p.accountMode !== 'paper');
+    }
+    return profiles;
+  }, [profiles, accountTypeFilter]);
+
+  const paperProfilesCount = useMemo(
+    () => profiles.filter((p) => p.accountMode === 'paper').length,
+    [profiles]
   );
+  const realProfilesCount = profiles.length - paperProfilesCount;
+
+  const activeProfile = useMemo(() => {
+    const pool = filteredProfiles.length > 0 ? filteredProfiles : profiles;
+    return pool.find((p) => p.id === selectedProfileId) ?? pool[0] ?? null;
+  }, [filteredProfiles, profiles, selectedProfileId]);
 
   useEffect(() => {
     if (activeProfile && activeProfile.id !== selectedProfileId) {
@@ -485,65 +506,124 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
         </section>
       )}
 
-      {/* Profile Selector Strip */}
+      {/* Filtro por tipo de cartera (Reales / Paper Trading) + Selector de perfiles */}
       {profiles.length > 0 && (
-        <div
-          role="tablist"
-          aria-label="Perfiles de cartera de inversión"
-          className="flex flex-wrap items-center gap-2"
-        >
-          {profiles.map((profile) => {
-            const isSelected = activeProfile?.id === profile.id;
-            const openNoPin = !shouldPromptPinForProfile(profile.pinCode);
-            const profileUnlocked = openNoPin || sessionUnlocked?.profileId === profile.id;
-            const accessCheck = storageSync.accessByProfileId[profile.id];
-            const isUnavailable =
-              accessCheck && accessCheck.status !== 'checking' && !accessCheck.accessible;
-            const posCount =
-              accessCheck?.status === 'local_other_device' &&
-              profile.remotePositionsCountHint !== undefined
-                ? profile.remotePositionsCountHint
-                : profile.positions.length;
-            return (
-              <button
-                key={profile.id}
-                type="button"
-                role="tab"
-                aria-selected={isSelected}
-                data-testid={`profile-tab-${profile.id}`}
-                title={
-                  accessCheck ? `${profile.name} — ${accessCheck.detailMessage}` : profile.name
-                }
-                onClick={() => handleSelectProfile(profile.id)}
-                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
-                  isUnavailable
-                    ? isSelected
-                      ? 'bg-rose-500/15 border-rose-500/70 text-rose-100 border-dashed'
-                      : 'bg-[#111827] border-rose-500/35 border-dashed text-slate-400 hover:border-rose-400/70 hover:text-slate-200'
-                    : isSelected
-                    ? 'bg-blue-600/15 border-blue-500 text-slate-50 shadow-sm'
-                    : 'bg-[#111827] border-slate-800 text-slate-300 hover:border-slate-700 hover:text-slate-100'
-                }`}
-              >
-                <ProfileStorageStatusIcon check={accessCheck} />
-                {!isUnavailable &&
-                  (profileUnlocked ? (
-                    <Unlock className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+        <div className="space-y-2.5">
+          {paperProfilesCount > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center rounded-lg border border-slate-800 bg-[#0B101B] p-0.5 text-xs">
+                {(
+                  [
+                    { id: 'all', label: `Todas (${profiles.length})` },
+                    { id: 'real', label: `Reales / Manuales (${realProfilesCount})` },
+                    { id: 'paper', label: `Paper Trading (${paperProfilesCount})` },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setAccountTypeFilter(tab.id)}
+                    className={`px-3 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                      accountTypeFilter === tab.id
+                        ? tab.id === 'paper'
+                          ? 'bg-fuchsia-600/25 text-fuchsia-200 border border-fuchsia-500/40'
+                          : 'bg-slate-800 text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+              {onOpenOperativaAccount && (
+                <button
+                  type="button"
+                  onClick={() => onOpenOperativaAccount(activeProfile?.linkedTradingAccountId)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-fuchsia-500/40 bg-fuchsia-500/10 text-xs font-mono font-semibold text-fuchsia-200 hover:bg-fuchsia-500/20 cursor-pointer"
+                >
+                  <FlaskConical className="w-3.5 h-3.5" />
+                  <span>Ir a Operativa Paper</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
+          <div
+            role="tablist"
+            aria-label="Perfiles de cartera de inversión"
+            className="flex flex-wrap items-center gap-2"
+          >
+            {filteredProfiles.map((profile) => {
+              const isSelected = activeProfile?.id === profile.id;
+              const openNoPin = !shouldPromptPinForProfile(profile.pinCode);
+              const profileUnlocked = openNoPin || sessionUnlocked?.profileId === profile.id;
+              const accessCheck = storageSync.accessByProfileId[profile.id];
+              const isUnavailable =
+                accessCheck && accessCheck.status !== 'checking' && !accessCheck.accessible;
+              const isPaper = profile.accountMode === 'paper';
+              const isBrokerApi = profile.accountMode === 'live_broker';
+              const posCount =
+                accessCheck?.status === 'local_other_device' &&
+                profile.remotePositionsCountHint !== undefined
+                  ? profile.remotePositionsCountHint
+                  : profile.positions.length;
+              return (
+                <button
+                  key={profile.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  data-testid={`profile-tab-${profile.id}`}
+                  title={
+                    accessCheck ? `${profile.name} — ${accessCheck.detailMessage}` : profile.name
+                  }
+                  onClick={() => handleSelectProfile(profile.id)}
+                  className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                    isUnavailable
+                      ? isSelected
+                        ? 'bg-rose-500/15 border-rose-500/70 text-rose-100 border-dashed'
+                        : 'bg-[#111827] border-rose-500/35 border-dashed text-slate-400 hover:border-rose-400/70 hover:text-slate-200'
+                      : isSelected
+                      ? isPaper
+                        ? 'bg-fuchsia-600/15 border-fuchsia-500 text-slate-50 shadow-sm'
+                        : 'bg-blue-600/15 border-blue-500 text-slate-50 shadow-sm'
+                      : 'bg-[#111827] border-slate-800 text-slate-300 hover:border-slate-700 hover:text-slate-100'
+                  }`}
+                >
+                  <ProfileStorageStatusIcon check={accessCheck} />
+                  {!isUnavailable &&
+                    (isPaper ? (
+                      <FlaskConical className="w-3.5 h-3.5 text-fuchsia-400 shrink-0" aria-hidden="true" />
+                    ) : profileUnlocked ? (
+                      <Unlock className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" aria-hidden="true" />
+                    ))}
+                  <span className="font-semibold">{profile.name}</span>
+                  {isPaper ? (
+                    <span className="text-[9.5px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-fuchsia-500/15 text-fuchsia-300 border border-fuchsia-500/35">
+                      PAPER
+                    </span>
+                  ) : isBrokerApi ? (
+                    <span className="text-[9.5px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">
+                      BROKER API
+                    </span>
                   ) : (
-                    <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" aria-hidden="true" />
-                  ))}
-                <span className="font-semibold">{profile.name}</span>
-                {openNoPin && !isUnavailable && (
-                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/25">
-                    0000
+                    openNoPin &&
+                    !isUnavailable && (
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/25">
+                        0000
+                      </span>
+                    )
+                  )}
+                  <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-[#0B101B] text-slate-400 border border-slate-800">
+                    {posCount}
                   </span>
-                )}
-                <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-[#0B101B] text-slate-400 border border-slate-800">
-                  {posCount}
-                </span>
-              </button>
-            );
-          })}
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -583,6 +663,16 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
                 <h2 className="text-base font-display font-bold text-slate-50">
                   {activeProfile.name}
                 </h2>
+                {activeProfile.accountMode === 'paper' ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-fuchsia-500/15 border border-fuchsia-500/40 text-fuchsia-300">
+                    <FlaskConical className="w-3 h-3" aria-hidden="true" />
+                    PAPER TRADING (Capital Ficticio)
+                  </span>
+                ) : activeProfile.accountMode === 'live_broker' ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300">
+                    BROKER REAL ({activeProfile.brokerProvider?.toUpperCase()})
+                  </span>
+                ) : null}
                 <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300">
                   <ShieldCheck className="w-3 h-3" aria-hidden="true" />
                   {unlockMethod === 'open_0000'
@@ -734,6 +824,73 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
               </button>
             </div>
           </section>
+
+          {(activeProfile.accountMode === 'paper' ||
+            activeProfile.accountMode === 'live_broker') && (
+            <section className="rounded-lg border border-fuchsia-500/35 bg-gradient-to-r from-fuchsia-950/35 via-[#111827] to-[#111827] p-4 flex flex-wrap items-center justify-between gap-4">
+              <div className="flex flex-wrap items-center gap-6 text-xs font-mono">
+                <div>
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                    Capital Inicial
+                  </div>
+                  <div className="mt-0.5 text-sm font-bold text-slate-100">
+                    {(activeProfile.initialCash ?? 0).toLocaleString('es-ES', {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    })}{' '}
+                    {activeProfile.baseCurrency}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                    Efectivo / Caja
+                  </div>
+                  <div className="mt-0.5 text-sm font-bold text-sky-300">
+                    {(activeProfile.cashBalance ?? activeProfile.initialCash ?? 0).toLocaleString(
+                      'es-ES',
+                      { minimumFractionDigits: 2, maximumFractionDigits: 2 }
+                    )}{' '}
+                    {activeProfile.baseCurrency}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                    Equity Estimado
+                  </div>
+                  <div className="mt-0.5 text-sm font-bold text-emerald-300">
+                    {(
+                      (activeProfile.cashBalance ?? activeProfile.initialCash ?? 0) +
+                      summary.activeTotals.pnl
+                    ).toLocaleString('es-ES', {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    })}{' '}
+                    {activeProfile.baseCurrency}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                    Apalancamiento
+                  </div>
+                  <div className="mt-0.5 text-sm font-bold text-fuchsia-300">
+                    {activeProfile.leverage ?? 1}x
+                  </div>
+                </div>
+              </div>
+
+              {onOpenOperativaAccount && (
+                <button
+                  type="button"
+                  onClick={() => onOpenOperativaAccount(activeProfile.linkedTradingAccountId)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-fuchsia-500/45 bg-fuchsia-500/15 text-xs font-mono font-semibold text-fuchsia-200 hover:bg-fuchsia-500/25 cursor-pointer"
+                >
+                  <FlaskConical className="w-3.5 h-3.5" />
+                  <span>Gestionar órdenes en Operativa</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </section>
+          )}
 
           {isProfileConfigOpen && (
             <PortfolioConfigDrawer

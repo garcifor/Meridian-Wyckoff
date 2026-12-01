@@ -5,6 +5,7 @@ coverage/
 .portable-build/
 data/wyckoff-storage.json
 data/macro-cava-cache.json
+data/paper-trading.json
 .DS_Store
 *.log
 *.lnk

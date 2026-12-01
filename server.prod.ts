@@ -8,6 +8,7 @@ import { registerDriveSyncRoutes } from './server/routes/driveSync';
 import { registerHealthRoutes } from './server/routes/health';
 import { registerMacroCavaRoutes } from './server/routes/macroCava';
 import { registerQuoteRoutes } from './server/routes/quotes';
+import { registerTradingRoutes } from './server/routes/trading';
 import { registerWyckoffRoutes } from './server/routes/wyckoff';
 
 const PORT = Number(process.env.PORT) || 3001;
@@ -33,6 +34,7 @@ function startPortableServer() {
   registerDriveSyncRoutes(app);
   registerWyckoffRoutes(app);
   registerMacroCavaRoutes(app);
+  registerTradingRoutes(app);
 
   const distPath = resolveDistDir();
   if (!fs.existsSync(path.join(distPath, 'index.html'))) {

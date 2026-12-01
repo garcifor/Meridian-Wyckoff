@@ -12,6 +12,12 @@ import { DriveConflictModal } from './features/portfolio/components/DriveConflic
 import { DriveSyncSettingsModal } from './features/portfolio/components/DriveSyncSettingsModal';
 import { usePortfolioStorageSync } from './features/portfolio/hooks/usePortfolioStorageSync';
 import { MacroCavaView } from './features/macro-cava';
+import {
+  mergePaperProfilesIntoPortfolios,
+  OperativaWorkspace,
+  type OperativaLaunchRequest,
+  type PaperAccountSnapshotPayload,
+} from './features/operativa';
 import { TerminalWorkspace, useMarketRealtime } from './features/terminal';
 import {
   useWatchlistState,
@@ -29,16 +35,22 @@ import type { AssetProfile, FavoriteAsset } from './types/market';
 export default function App() {
   const [activeSection, setActiveSection] = useState<WorkspaceSection>('terminal');
   const [hasVisitedWyckoff, setHasVisitedWyckoff] = useState(false);
+  const [hasVisitedOperativa, setHasVisitedOperativa] = useState(false);
   const [hasVisitedMacroCava, setHasVisitedMacroCava] = useState(false);
   const [wyckoffLaunchRequest, setWyckoffLaunchRequest] = useState<WyckoffLaunchRequest | null>(
     null
   );
+  const [operativaLaunchRequest, setOperativaLaunchRequest] =
+    useState<OperativaLaunchRequest | null>(null);
   const [isFavoritesModalOpen, setIsFavoritesModalOpen] = useState(false);
 
   useEffect(() => {
     if (activeSection === 'wyckoff') {
       setHasVisitedWyckoff(true);
       // Ensure Canvas recomputes dimensions after becoming visible
+      requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
+    } else if (activeSection === 'operativa') {
+      setHasVisitedOperativa(true);
       requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
     } else if (activeSection === 'macro-cava') {
       setHasVisitedMacroCava(true);
@@ -58,7 +70,46 @@ export default function App() {
     setActiveSection('wyckoff');
   }, []);
 
+  const handleSendToOperativa = useCallback(
+    (payload: Omit<OperativaLaunchRequest, 'requestId'>) => {
+      setHasVisitedOperativa(true);
+      setOperativaLaunchRequest({
+        ...payload,
+        requestId: Date.now(),
+      });
+      setActiveSection('operativa');
+    },
+    []
+  );
+
   const portfolio = usePortfolioState();
+
+  const handleSyncPaperSnapshots = useCallback(
+    (snapshots: PaperAccountSnapshotPayload[]) => {
+      portfolio.setPortfolioProfiles((prev) =>
+        mergePaperProfilesIntoPortfolios(prev, snapshots)
+      );
+    },
+    [portfolio.setPortfolioProfiles]
+  );
+
+  // Cargar carteras Paper Trading al iniciar para que sean visibles en Carteras de Inversión desde el primer momento
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/trading/accounts')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { snapshots?: PaperAccountSnapshotPayload[] } | null) => {
+        if (!cancelled && data?.snapshots?.length) {
+          handleSyncPaperSnapshots(data.snapshots);
+        }
+      })
+      .catch(() => {
+        // ignore startup network error
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [handleSyncPaperSnapshots]);
   const watchlist = useWatchlistState();
   const market = useMarketRealtime({
     baseAssets: watchlist.baseAssets,
@@ -228,6 +279,13 @@ export default function App() {
             onReactivateAlert={alertsState.reactivateAlert}
             onDeleteAlert={alertsState.deleteAlert}
             onOpenInWyckoffStudio={handleOpenInWyckoffStudio}
+            onOpenInOperativa={(asset) =>
+              handleSendToOperativa({
+                symbol: asset.ticker,
+                name: asset.name,
+                currency: asset.currency,
+              })
+            }
           />
         )}
 
@@ -239,6 +297,31 @@ export default function App() {
               isActive={activeSection === 'wyckoff'}
               onActiveAssetChange={handleWyckoffAssetChange}
               launchRequest={wyckoffLaunchRequest}
+              onSendToOperativa={handleSendToOperativa}
+            />
+          </div>
+        )}
+
+        {hasVisitedOperativa && (
+          <div className={activeSection === 'operativa' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}>
+            <OperativaWorkspace
+              favorites={watchlist.favorites}
+              syncedAsset={market.selectedAsset}
+              isActive={activeSection === 'operativa'}
+              launchRequest={operativaLaunchRequest}
+              onActiveSymbolChange={(sym, name) =>
+                handleWyckoffAssetChange({
+                  symbol: sym,
+                  name: name || sym,
+                  isLive: true,
+                  workspaceKey: `LIVE_${sym}_1d`,
+                })
+              }
+              onPaperSnapshotsChanged={handleSyncPaperSnapshots}
+              onOpenCarteras={(portfolioId) => {
+                if (portfolioId) portfolio.setSelectedProfileId(portfolioId);
+                setActiveSection('carteras');
+              }}
             />
           </div>
         )}
@@ -338,6 +421,14 @@ export default function App() {
             onSelectProfile={portfolio.setSelectedProfileId}
             onSelectAssetInTerminal={handleSelectAsset}
             onTogglePreferred={watchlist.toggleMarketPreferred}
+            onOpenOperativaAccount={(accountId) =>
+              handleSendToOperativa({
+                symbol: market.selectedAsset.ticker,
+                name: market.selectedAsset.name,
+                currency: market.selectedAsset.currency,
+                accountId,
+              })
+            }
             onRefreshTickers={market.refreshTickersBatch}
             onOpenAddFavorite={() => setIsFavoritesModalOpen(true)}
           />
