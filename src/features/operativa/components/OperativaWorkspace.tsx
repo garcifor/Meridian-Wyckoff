@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  Brain,
   Briefcase,
   ChevronDown,
   ChevronUp,
@@ -9,6 +10,7 @@ import {
   GitBranch,
   Plug,
   RefreshCw,
+  RotateCcw,
   Settings,
   SlidersHorizontal,
   TrendingDown,
@@ -35,8 +37,10 @@ import {
   type DraftLineKey,
   type OperativaDraftOrderOverlay,
   type OperativaIndicatorsState,
+  type OperativaLiveQuote,
 } from '../chart/OperativaCanvasChart';
 import type { PaperAccountSnapshotPayload } from '../utils/paperPortfolioSync';
+import { buildWyckoffOrderProposal } from '../utils/wyckoffProposal';
 import { AccountSettingsModal } from './AccountSettingsModal';
 import {
   computeResolvedOrderQty,
@@ -145,6 +149,7 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
   const [timeframe, setTimeframe] = useState('1d');
   const [decimals, setDecimals] = useState(2);
   const [candles, setCandles] = useState<WyckoffCandle[]>([]);
+  const [liveQuote, setLiveQuote] = useState<OperativaLiveQuote | null>(null);
   const [loadingChart, setLoadingChart] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [readout, setReadout] = useState('O: —  H: —  L: —  C: —');
@@ -167,6 +172,9 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
   const [form, setForm] = useState<OrderDraftFormState>(() => makeInitialForm(100, 2));
   const [pickTarget, setPickTarget] = useState<DraftLineKey | null>(null);
   const [submittingOrder, setSubmittingOrder] = useState(false);
+  const [wyckoffBanner, setWyckoffBanner] = useState<{ badge: string; setup: string } | null>(null);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [resettingPaper, setResettingPaper] = useState(false);
 
   // Account modal & bottom panel
   const [accountModalMode, setAccountModalMode] = useState<'edit' | 'create' | 'brokers' | null>(null);
@@ -180,8 +188,8 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const currentPrice = useMemo(
-    () => (candles.length ? candles[candles.length - 1].close : 0),
-    [candles]
+    () => liveQuote?.price ?? (candles.length ? candles[candles.length - 1].close : 0),
+    [liveQuote?.price, candles]
   );
 
   const selectedAccount = useMemo(
@@ -288,6 +296,11 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
         }
         const loadedSym = (data.symbol || cleanSym).toUpperCase();
         const dec = data.decimals ?? 2;
+        if (resetView) {
+          setLiveQuote(null);
+          setWyckoffBanner(null);
+          chartRef.current?.updateLiveQuote(null);
+        }
         setSymbol(loadedSym);
         setSymbolInput(loadedSym);
         setAssetName(data.name || loadedSym);
@@ -603,14 +616,70 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
     }
   }, [launchRequest, timeframe, fetchAccountsAndState, loadMarketData]);
 
-  // Auto-refresh live every 15s while tab is active
+  // Cotización ligera en tiempo real (Last + Bid + Ask cada 3s)
+  const fetchLiveQuoteTick = useCallback(
+    async (targetSym: string, evaluateOrders = false) => {
+      const clean = targetSym.trim().toUpperCase();
+      if (!clean) return;
+      try {
+        const res = await fetch(`/api/trading/quote?symbol=${encodeURIComponent(clean)}`);
+        if (!res.ok) return;
+        const data = (await res.json()) as { quote?: OperativaLiveQuote };
+        if (!data.quote) return;
+        setLiveQuote(data.quote);
+        chartRef.current?.updateLiveQuote(data.quote);
+
+        if (evaluateOrders && data.quote.price > 0) {
+          const evalRes = await fetch('/api/trading/evaluate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              ticks: [
+                {
+                  symbol: clean,
+                  price: data.quote.price,
+                  high: data.quote.ask,
+                  low: data.quote.bid,
+                },
+              ],
+            }),
+          });
+          if (evalRes.ok) {
+            const evData = (await evalRes.json()) as { filledOrders?: TradingOrder[] };
+            if (evData.filledOrders && evData.filledOrders.length > 0) {
+              showToast(
+                `✅ ${evData.filledOrders.length} orden(es) ejecutada(s) en ${clean} @ ${data.quote.price.toFixed(
+                  decimalsRef.current
+                )}`
+              );
+              await fetchAccountsAndState(undefined, { [clean]: data.quote.price });
+            }
+          }
+        }
+      } catch {
+        // ignore transient quote error
+      }
+    },
+    [fetchAccountsAndState, showToast]
+  );
+
+  // Auto-refresh en tiempo real: precio + Bid/Ask cada 3s y velas cada 15s mientras está activo
   useEffect(() => {
     if (!isActive || !autoRefresh || !symbol) return;
-    const timer = window.setInterval(() => {
+    let tickCount = 0;
+    void fetchLiveQuoteTick(symbol, false);
+    const quoteTimer = window.setInterval(() => {
+      tickCount++;
+      void fetchLiveQuoteTick(symbol, tickCount % 2 === 0);
+    }, 3000);
+    const candleTimer = window.setInterval(() => {
       void loadMarketData(symbol, timeframe, false, false, true);
     }, 15000);
-    return () => window.clearInterval(timer);
-  }, [isActive, autoRefresh, symbol, timeframe, loadMarketData]);
+    return () => {
+      window.clearInterval(quoteTimer);
+      window.clearInterval(candleTimer);
+    };
+  }, [isActive, autoRefresh, symbol, timeframe, fetchLiveQuoteTick, loadMarketData]);
 
   // Resize canvas when drawer or bottom panel toggles
   useEffect(() => {
@@ -621,12 +690,16 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
   // Submit order
   const handleSubmitOrder = async () => {
     if (!selectedAccount || !currentPrice) return;
+    const marketExecPrice =
+      form.side === 'BUY'
+        ? liveQuote?.ask ?? currentPrice
+        : liveQuote?.bid ?? currentPrice;
     const entryRef =
       form.type === 'LIMIT' || form.type === 'STOP_LIMIT'
         ? Number(form.limitPrice) || currentPrice
         : form.type === 'STOP'
         ? Number(form.stopPrice) || currentPrice
-        : currentPrice;
+        : marketExecPrice;
     const qty = computeResolvedOrderQty(
       form,
       entryRef,
@@ -664,7 +737,7 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
           ? Number(form.trailValue) || undefined
           : undefined,
       timeInForce: form.timeInForce,
-      currentMarketPrice: currentPrice,
+      currentMarketPrice: form.type === 'MARKET' ? marketExecPrice : currentPrice,
       notes: form.notes.trim() || undefined,
     };
 
@@ -781,7 +854,11 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
   };
 
   const openQuickTicket = (side: 'BUY' | 'SELL') => {
-    const px = currentPrice || 100;
+    const px =
+      side === 'BUY'
+        ? liveQuote?.ask ?? currentPrice ?? 100
+        : liveQuote?.bid ?? currentPrice ?? 100;
+    setWyckoffBanner(null);
     setForm((prev) => ({
       ...prev,
       side,
@@ -794,6 +871,74 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
       childPrice: (side === 'BUY' ? px * 1.05 : px * 0.95).toFixed(decimals),
     }));
     setDrawerOpen(true);
+  };
+
+  const handleApplyWyckoffProposal = (requestedSide: 'AUTO' | 'BUY' | 'SELL' = 'AUTO') => {
+    const proposal = buildWyckoffOrderProposal(candles, requestedSide, decimals, currentPrice);
+    if (!proposal) {
+      showToast('Se necesitan al menos 15 velas cargadas para calcular la propuesta Wyckoff.');
+      return;
+    }
+    setForm((prev) => ({
+      ...prev,
+      side: proposal.side,
+      type: 'LIMIT',
+      orderClass: 'BRACKET',
+      limitPrice: proposal.entry.toFixed(decimals),
+      stopPrice: proposal.entry.toFixed(decimals),
+      useStopLoss: true,
+      stopLossPrice: proposal.sl.toFixed(decimals),
+      useTakeProfit: true,
+      takeProfitPrice: proposal.tp1.toFixed(decimals),
+      useTakeProfit2: true,
+      takeProfit2Price: proposal.tp2.toFixed(decimals),
+      partialTp1Pct: '50',
+      breakevenOnTp1: true,
+      notes: `Wyckoff (${proposal.side === 'BUY' ? 'Largo' : 'Corto'}): ${proposal.setup}`,
+    }));
+    setWyckoffBanner({ badge: proposal.badge, setup: proposal.setup });
+    setDrawerOpen(true);
+    showToast(
+      `🧠 Propuesta Wyckoff ${proposal.side === 'BUY' ? 'COMPRA' : 'VENTA'} cargada (SL ${proposal.sl.toFixed(
+        decimals
+      )} / TP1 ${proposal.tp1.toFixed(decimals)}). Ajusta en gráfico o ticket.`
+    );
+  };
+
+  const handleConfirmResetPaper = async () => {
+    if (!selectedAccount) return;
+    setResettingPaper(true);
+    try {
+      const res = await fetch(
+        `/api/trading/accounts/${encodeURIComponent(selectedAccount.id)}/reset`,
+        { method: 'POST' }
+      );
+      const data = (await res.json()) as {
+        account?: TradingAccount;
+        snapshots?: PaperAccountSnapshotPayload[];
+        error?: string;
+      };
+      if (!res.ok) throw new Error(data.error || 'No se pudo resetear la cuenta Paper.');
+
+      if (data.snapshots && onPaperSnapshotsChanged) {
+        onPaperSnapshotsChanged(data.snapshots);
+      }
+      setConfirmResetOpen(false);
+      setDrawerOpen(false);
+      setPickTarget(null);
+      setWyckoffBanner(null);
+      await fetchAccountsAndState(
+        selectedAccount.id,
+        currentPrice ? { [symbol]: currentPrice } : undefined
+      );
+      showToast(
+        `🔄 Escenario Paper «${selectedAccount.name}» reseteado de cero (órdenes, posiciones y cartera limpias).`
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Error reseteando escenario Paper.');
+    } finally {
+      setResettingPaper(false);
+    }
   };
 
   const openPositions = useMemo(() => positions.filter((p) => p.status === 'OPEN'), [positions]);
@@ -932,6 +1077,18 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
             <span className="hidden sm:inline">Brokers API</span>
           </button>
 
+          {selectedAccount?.mode === 'paper' && (
+            <button
+              type="button"
+              onClick={() => setConfirmResetOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/45 bg-amber-500/10 px-2.5 py-1.5 text-xs font-mono font-semibold text-amber-200 hover:bg-amber-500/20 cursor-pointer"
+              title="Resetear todo el escenario Paper Trading a cero (órdenes, posiciones, historial y cartera vinculada)"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-amber-300" />
+              <span>Reset Cero</span>
+            </button>
+          )}
+
           {onOpenCarteras && selectedAccount && (
             <button
               type="button"
@@ -995,10 +1152,10 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
                 ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
                 : 'border-slate-700 bg-[#0B101B] text-slate-400'
             }`}
-            title="Refrescar precio y evaluar órdenes condicionales cada 15 segundos"
+            title="Streaming de precio en tiempo real (Last + Bid/Ask cada 3s) y velas cada 15s"
           >
             <RefreshCw className={`w-3 h-3 ${autoRefresh ? 'animate-spin' : ''}`} />
-            <span>15s</span>
+            <span>Live 3s</span>
           </button>
 
           <div className="hidden xl:flex items-center gap-1">
@@ -1040,8 +1197,17 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
           })}
         </div>
 
-        {/* Botones rápidos de Compra / Venta / Desplegar Ticket */}
+        {/* Botones rápidos de Compra / Venta / Propuesta Wyckoff / Desplegar Ticket */}
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => handleApplyWyckoffProposal('AUTO')}
+            className="inline-flex items-center gap-1 rounded-md border border-fuchsia-500/50 bg-fuchsia-600/20 hover:bg-fuchsia-600/35 px-2.5 py-1 text-xs font-bold text-fuchsia-200 cursor-pointer"
+            title="Cargar propuesta automática Wyckoff Studio (Entrada + Stop Loss + TP1/TP2 editables)"
+          >
+            <Brain className="w-3.5 h-3.5 text-fuchsia-300" />
+            <span>Wyckoff SL/TP</span>
+          </button>
           <button
             type="button"
             onClick={() => openQuickTicket('BUY')}
@@ -1076,14 +1242,42 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
       {/* ZONA CENTRAL: GRAN GRÁFICO + VENTANA DESPLEGABLE DE AJUSTE FINAL */}
       <div className="flex-1 flex min-h-0 relative overflow-hidden">
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
-          {/* Tira de lectura OHLCV + Indicadores */}
+          {/* Tira de lectura OHLCV + Precio en tiempo real + Bid / Ask */}
           <div className="px-3 py-1 border-b border-slate-800/80 bg-[#0B101B] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-300 shrink-0">
-            <span className="truncate">
-              <strong className="text-white mr-2">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <strong className="text-white">
                 {symbol} ({timeframe})
               </strong>
-              {readout}
-            </span>
+              {currentPrice > 0 && (
+                <span className="inline-flex items-center gap-2 rounded border border-slate-700/80 bg-[#0F172A] px-2 py-0.5 text-[10.5px] tabular-nums">
+                  <span className="inline-flex items-center gap-1 text-white font-bold">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                    {currentPrice.toFixed(decimals)}
+                  </span>
+                  {liveQuote && (
+                    <>
+                      <span className="text-rose-300">
+                        BID <strong>{liveQuote.bid.toFixed(decimals)}</strong>
+                      </span>
+                      <span className="text-emerald-300">
+                        ASK <strong>{liveQuote.ask.toFixed(decimals)}</strong>
+                      </span>
+                      <span
+                        className="text-[9.5px] text-slate-500"
+                        title={
+                          liveQuote.bidAskSource === 'real'
+                            ? 'Bid/Ask en tiempo real del libro de órdenes'
+                            : 'Spread estimado (mercado fuera de horario o sin libro L1)'
+                        }
+                      >
+                        {liveQuote.bidAskSource === 'real' ? 'L1' : 'Est.'}
+                      </span>
+                    </>
+                  )}
+                </span>
+              )}
+              <span className="truncate text-slate-400">{readout}</span>
+            </div>
             <span className="text-[10px] text-slate-500">
               {pickTarget
                 ? `🎯 Haz clic en el gráfico para fijar precio de ${pickTarget.toUpperCase()}`
@@ -1107,11 +1301,13 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
           symbol={symbol}
           assetName={assetName}
           currentPrice={currentPrice}
+          liveQuote={liveQuote}
           decimals={decimals}
           account={selectedAccount}
           metrics={metrics}
           form={form}
           pickTarget={pickTarget}
+          wyckoffBanner={wyckoffBanner}
           submitting={submittingOrder}
           onClose={() => {
             setDrawerOpen(false);
@@ -1119,6 +1315,7 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
           }}
           onChangeForm={(patch) => setForm((prev) => ({ ...prev, ...patch }))}
           onTogglePickTarget={setPickTarget}
+          onApplyWyckoffProposal={handleApplyWyckoffProposal}
           onSubmitOrder={() => void handleSubmitOrder()}
         />
       </div>
@@ -1631,9 +1828,16 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
           const res = await fetch(`/api/trading/accounts/${encodeURIComponent(id)}/reset`, {
             method: 'POST',
           });
-          if (!res.ok) throw new Error('Error reseteando la cuenta.');
+          const data = (await res.json()) as {
+            snapshots?: PaperAccountSnapshotPayload[];
+            error?: string;
+          };
+          if (!res.ok) throw new Error(data.error || 'Error reseteando la cuenta.');
+          if (data.snapshots && onPaperSnapshotsChanged) {
+            onPaperSnapshotsChanged(data.snapshots);
+          }
           await fetchAccountsAndState(id);
-          showToast('🔄 Cuenta Paper reseteada al capital inicial.');
+          showToast('🔄 Cuenta Paper y cartera vinculada reseteadas a cero.');
         }}
         onDeleteAccount={async (id: string) => {
           const res = await fetch(`/api/trading/accounts/${encodeURIComponent(id)}`, {
@@ -1644,6 +1848,61 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
           showToast('Cuenta Paper eliminada.');
         }}
       />
+
+      {/* Modal de confirmación de Reset a Cero (Paper Trading + Cartera vinculada) */}
+      {confirmResetOpen && selectedAccount && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-xl border border-amber-500/40 bg-[#0F1523] shadow-2xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-800 flex items-center gap-2 bg-amber-500/10">
+              <RotateCcw className="w-4 h-4 text-amber-300" />
+              <h3 className="text-sm font-bold text-amber-100">
+                Resetear escenario Paper Trading a cero
+              </h3>
+            </div>
+            <div className="p-4 space-y-2.5 text-xs text-slate-300">
+              <p>
+                Vas a dejar completamente limpio el escenario de{' '}
+                <strong className="text-white">{selectedAccount.name}</strong>:
+              </p>
+              <ul className="list-disc pl-5 space-y-1 text-slate-400">
+                <li>Se eliminarán todas las órdenes pendientes, condicionadas y ejecutadas.</li>
+                <li>Se borrarán todas las posiciones abiertas e historial de ejecuciones.</li>
+                <li>
+                  El saldo volverá a{' '}
+                  <strong className="text-emerald-300">
+                    {selectedAccount.initialCapital.toLocaleString('es-ES')}{' '}
+                    {selectedAccount.baseCurrency}
+                  </strong>{' '}
+                  y se reiniciará la curva de equity.
+                </li>
+                <li>
+                  La cartera generada en <strong className="text-sky-300">Carteras de Inversión</strong>{' '}
+                  también quedará vacía y lista para comenzar de cero.
+                </li>
+              </ul>
+            </div>
+            <div className="px-4 py-3 border-t border-slate-800 flex items-center justify-end gap-2 bg-[#0B101B]">
+              <button
+                type="button"
+                disabled={resettingPaper}
+                onClick={() => setConfirmResetOpen(false)}
+                className="px-3 py-1.5 rounded-md border border-slate-700 text-xs font-mono text-slate-300 hover:bg-slate-800 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={resettingPaper}
+                onClick={() => void handleConfirmResetPaper()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-xs font-bold text-white cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                {resettingPaper ? 'Reseteando...' : 'Sí, resetear todo a cero'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

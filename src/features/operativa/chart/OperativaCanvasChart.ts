@@ -43,6 +43,17 @@ export interface OperativaDraftOrderOverlay {
   childLabel?: string;
 }
 
+export interface OperativaLiveQuote {
+  price: number;
+  bid: number;
+  ask: number;
+  spread: number;
+  spreadPct: number;
+  bidAskSource: 'real' | 'estimated';
+  changePct?: number;
+  timestamp: string;
+}
+
 export interface OperativaChartCallbacks {
   onHoverCandle?: (info: {
     idx: number;
@@ -106,6 +117,7 @@ export class OperativaCanvasChart {
   draftOverlay: OperativaDraftOrderOverlay | null = null;
   activeOrders: TradingOrder[] = [];
   openPosition: TradingPosition | null = null;
+  liveQuote: OperativaLiveQuote | null = null;
   clickToPlaceMode = false;
 
   // Computed indicator caches
@@ -207,6 +219,21 @@ export class OperativaCanvasChart {
     this.activeOrders = activeOrders;
     this.openPosition = openPosition;
     this.clickToPlaceMode = clickToPlaceMode;
+    this.render();
+  }
+
+  updateLiveQuote(quote: OperativaLiveQuote | null) {
+    this.liveQuote = quote;
+    if (quote && Number.isFinite(quote.price) && quote.price > 0 && this.candles.length > 0) {
+      const last = this.candles[this.candles.length - 1];
+      const updated = {
+        ...last,
+        close: quote.price,
+        high: Math.max(last.high, quote.price),
+        low: Math.min(last.low, quote.price),
+      };
+      this.candles[this.candles.length - 1] = updated;
+    }
     this.render();
   }
 
@@ -418,7 +445,8 @@ export class OperativaCanvasChart {
     if (this.indicators.ema21) this._drawLineSeries(ctx, L, this.ema21, '#22d3ee', 1.3, [4, 3]);
     if (this.indicators.vwap) this._drawLineSeries(ctx, L, this.vwap, '#fb923c', 1.6);
 
-    // Posición abierta, órdenes activas y borrador interactivo
+    // Posición abierta, órdenes activas, precio live + Bid/Ask y borrador interactivo
+    this._drawLiveQuoteBidAsk(ctx, L);
     this._drawOpenPosition(ctx, L);
     this._drawActiveOrders(ctx, L);
     this._drawDraftOrder(ctx, L);
@@ -493,18 +521,112 @@ export class OperativaCanvasChart {
     }
 
     const last = this.candles[this.candles.length - 1];
-    if (last) {
-      const yLast = this.priceToY(last.close);
+    const livePrice = this.liveQuote?.price ?? last?.close;
+    if (last && livePrice !== undefined && Number.isFinite(livePrice)) {
+      const yLast = this.priceToY(livePrice);
       if (yLast >= 0 && yLast <= L.priceH) {
-        const isUp = last.close >= last.open;
+        const isUp = livePrice >= last.open;
         ctx.fillStyle = isUp ? '#16a34a' : '#dc2626';
         ctx.fillRect(L.plotW + 1, yLast - 9, L.axisW - 2, 18);
         ctx.fillStyle = '#ffffff';
         ctx.font = 'bold 10.5px JetBrains Mono, monospace';
         ctx.textAlign = 'left';
-        ctx.fillText(this._fmt(last.close), L.plotW + 6, yLast);
+        ctx.fillText(this._fmt(livePrice), L.plotW + 6, yLast);
       }
     }
+  }
+
+  private _drawLiveQuoteBidAsk(ctx: CanvasRenderingContext2D, L: Layout) {
+    const last = this.candles[this.candles.length - 1];
+    if (!last) return;
+    const price = this.liveQuote?.price ?? last.close;
+    if (!Number.isFinite(price) || price <= 0) return;
+
+    const halfSpreadEst = Math.max(price * 0.0002, price >= 100 ? 0.01 : 0.001);
+    const bid = this.liveQuote?.bid ?? Number((price - halfSpreadEst).toFixed(this.decimals));
+    const ask = this.liveQuote?.ask ?? Number((price + halfSpreadEst).toFixed(this.decimals));
+    const isUp = price >= last.open;
+    const priceCol = isUp ? '#22c55e' : '#ef4444';
+
+    const yPrice = this.priceToY(price);
+    const yAsk = this.priceToY(ask);
+    const yBid = this.priceToY(bid);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, L.priceTop, L.plotW, L.priceH);
+    ctx.clip();
+
+    // Línea horizontal del precio actual en tiempo real
+    if (yPrice >= 0 && yPrice <= L.priceH) {
+      ctx.strokeStyle = isUp ? 'rgba(34, 197, 94, 0.55)' : 'rgba(239, 68, 68, 0.55)';
+      ctx.lineWidth = 1.1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(0, yPrice);
+      ctx.lineTo(L.plotW, yPrice);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Líneas finas de ASK (verde) y BID (rojo) en el tramo derecho del gráfico
+    const segStartX = Math.max(0, L.plotW - 150);
+    if (yAsk >= 0 && yAsk <= L.priceH) {
+      ctx.strokeStyle = 'rgba(16, 185, 129, 0.78)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(segStartX, yAsk);
+      ctx.lineTo(L.plotW, yAsk);
+      ctx.stroke();
+    }
+    if (yBid >= 0 && yBid <= L.priceH) {
+      ctx.strokeStyle = 'rgba(244, 63, 94, 0.78)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(segStartX, yBid);
+      ctx.lineTo(L.plotW, yBid);
+      ctx.stroke();
+    }
+
+    // Etiqueta compacta ASK / BID anclada justo al lado del precio actual
+    const boxW = 148;
+    const boxH = 38;
+    const bx = Math.max(8, L.plotW - boxW - 6);
+    const clampedY = Math.max(8, Math.min(L.priceH - boxH - 8, yPrice - boxH / 2));
+
+    ctx.fillStyle = 'rgba(11, 16, 27, 0.92)';
+    ctx.fillRect(bx, clampedY, boxW, boxH);
+    ctx.strokeStyle = priceCol;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(bx, clampedY, boxW, boxH);
+
+    ctx.font = 'bold 9.5px JetBrains Mono, monospace';
+    ctx.textBaseline = 'middle';
+
+    // Fila ASK (Compra)
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#34d399';
+    ctx.fillText('ASK', bx + 7, clampedY + 11);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#ecfdf5';
+    ctx.fillText(this._fmt(ask), bx + boxW - 7, clampedY + 11);
+
+    // Separador sutil
+    ctx.strokeStyle = 'rgba(51, 65, 85, 0.65)';
+    ctx.beginPath();
+    ctx.moveTo(bx + 5, clampedY + 19);
+    ctx.lineTo(bx + boxW - 5, clampedY + 19);
+    ctx.stroke();
+
+    // Fila BID (Venta)
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#fb7185';
+    ctx.fillText('BID', bx + 7, clampedY + 28);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#fff1f2';
+    ctx.fillText(this._fmt(bid), bx + boxW - 7, clampedY + 28);
+
+    ctx.restore();
   }
 
   private _drawBollinger(ctx: CanvasRenderingContext2D, L: Layout) {

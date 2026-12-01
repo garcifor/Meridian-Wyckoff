@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import {
+  Brain,
   Crosshair,
   GitBranch,
   Layers,
@@ -17,7 +18,7 @@ import type {
   TimeInForce,
   TradingAccount,
 } from '../../../../server/trading/types';
-import type { DraftLineKey } from '../chart/OperativaCanvasChart';
+import type { DraftLineKey, OperativaLiveQuote } from '../chart/OperativaCanvasChart';
 
 export interface OrderDraftFormState {
   side: OrderSide;
@@ -55,15 +56,18 @@ interface OrderTicketDrawerProps {
   symbol: string;
   assetName: string;
   currentPrice: number;
+  liveQuote?: OperativaLiveQuote | null;
   decimals: number;
   account: TradingAccount | null;
   metrics: AccountMetrics | null;
   form: OrderDraftFormState;
   pickTarget: DraftLineKey | null;
   submitting: boolean;
+  wyckoffBanner?: { badge: string; setup: string } | null;
   onClose: () => void;
   onChangeForm: (patch: Partial<OrderDraftFormState>) => void;
   onTogglePickTarget: (target: DraftLineKey | null) => void;
+  onApplyWyckoffProposal: (side: 'AUTO' | OrderSide) => void;
   onSubmitOrder: () => void;
 }
 
@@ -96,15 +100,18 @@ export const OrderTicketDrawer: React.FC<OrderTicketDrawerProps> = ({
   symbol,
   assetName,
   currentPrice,
+  liveQuote,
   decimals,
   account,
   metrics,
   form,
   pickTarget,
   submitting,
+  wyckoffBanner,
   onClose,
   onChangeForm,
   onTogglePickTarget,
+  onApplyWyckoffProposal,
   onSubmitOrder,
 }) => {
   const entryRefPrice = useMemo(() => {
@@ -166,8 +173,25 @@ export const OrderTicketDrawer: React.FC<OrderTicketDrawerProps> = ({
             </span>
           </div>
           <p className="truncate text-[11px] text-slate-400">
-            {assetName} · Spot: <strong className="font-mono text-slate-200">{currentPrice.toFixed(decimals)}</strong>
+            {assetName} · Live:{' '}
+            <strong className="font-mono text-white">
+              {(liveQuote?.price ?? currentPrice).toFixed(decimals)}
+            </strong>
           </p>
+          {liveQuote && (
+            <div className="mt-1 flex items-center gap-2 text-[10px] font-mono">
+              <span className="text-rose-300">
+                BID <strong>{liveQuote.bid.toFixed(decimals)}</strong>
+              </span>
+              <span className="text-slate-600">|</span>
+              <span className="text-emerald-300">
+                ASK <strong>{liveQuote.ask.toFixed(decimals)}</strong>
+              </span>
+              <span className="text-slate-500">
+                ({liveQuote.bidAskSource === 'real' ? 'Libro' : 'Est.'})
+              </span>
+            </div>
+          )}
         </div>
         <button
           type="button"
@@ -181,6 +205,52 @@ export const OrderTicketDrawer: React.FC<OrderTicketDrawerProps> = ({
 
       {/* Cuerpo */}
       <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5 text-xs">
+        {/* Propuesta Wyckoff Studio (SL + TP1 + TP2 precargados y ajustables) */}
+        <div className="rounded-lg border border-fuchsia-500/35 bg-fuchsia-950/20 p-2.5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[10.5px] font-mono font-bold uppercase tracking-wider text-fuchsia-300">
+              <Brain className="w-3.5 h-3.5" />
+              Propuesta Wyckoff (SL + TP)
+            </span>
+            {wyckoffBanner && (
+              <span className="rounded bg-fuchsia-500/20 px-1.5 py-0.5 text-[9.5px] font-mono text-fuchsia-200 truncate max-w-[130px]">
+                {wyckoffBanner.badge}
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-3 gap-1.5 text-[10.5px] font-mono">
+            <button
+              type="button"
+              onClick={() => onApplyWyckoffProposal('AUTO')}
+              className="rounded border border-fuchsia-500/45 bg-fuchsia-600/20 hover:bg-fuchsia-600/35 py-1 text-fuchsia-100 font-semibold cursor-pointer"
+              title="Usar la dirección, SL y TP propuestos automáticamente por Wyckoff Studio"
+            >
+              Auto Wyckoff
+            </button>
+            <button
+              type="button"
+              onClick={() => onApplyWyckoffProposal('BUY')}
+              className="rounded border border-emerald-500/45 bg-emerald-600/15 hover:bg-emerald-600/30 py-1 text-emerald-200 font-semibold cursor-pointer"
+              title="Precargar Compra (Largo) con SL y TP1/TP2 de Wyckoff Studio"
+            >
+              Compra SL/TP
+            </button>
+            <button
+              type="button"
+              onClick={() => onApplyWyckoffProposal('SELL')}
+              className="rounded border border-rose-500/45 bg-rose-600/15 hover:bg-rose-600/30 py-1 text-rose-200 font-semibold cursor-pointer"
+              title="Precargar Venta (Corto) con SL y TP1/TP2 de Wyckoff Studio"
+            >
+              Venta SL/TP
+            </button>
+          </div>
+          {wyckoffBanner && (
+            <p className="text-[10px] text-slate-300 leading-snug">
+              {wyckoffBanner.setup} — puedes arrastrar cualquier línea o editar los precios abajo.
+            </p>
+          )}
+        </div>
+
         {/* Compra (Largo) / Venta (Corto) */}
         <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-[#0B101B] p-1 border border-slate-800">
           <button

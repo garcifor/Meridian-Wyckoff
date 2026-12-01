@@ -1,4 +1,5 @@
 import type { Express, Request, Response } from 'express';
+import { fetchLiveBookQuote } from '../trading/liveBookQuote';
 import {
   AVAILABLE_BROKER_PROFILES,
   getPaperBrokerAdapter,
@@ -20,6 +21,24 @@ export function registerTradingRoutes(app: Express): void {
 
   app.get('/api/trading/brokers', (_req: Request, res: Response) => {
     res.json({ brokers: AVAILABLE_BROKER_PROFILES });
+  });
+
+  app.get('/api/trading/quote', async (req: Request, res: Response) => {
+    try {
+      const sym = String(req.query.symbol || '').trim();
+      if (!sym) {
+        res.status(400).json({ error: 'Parámetro symbol obligatorio.' });
+        return;
+      }
+      const quote = await fetchLiveBookQuote(sym);
+      if (!quote) {
+        res.status(404).json({ error: `Sin cotización en tiempo real para ${sym}` });
+        return;
+      }
+      res.json({ quote });
+    } catch (err) {
+      sendErr(res, err, 500);
+    }
   });
 
   app.get('/api/trading/accounts', async (_req: Request, res: Response) => {
@@ -56,7 +75,8 @@ export function registerTradingRoutes(app: Express): void {
   app.post('/api/trading/accounts/:accountId/reset', async (req: Request, res: Response) => {
     try {
       const account = await adapter.resetAccount(req.params.accountId);
-      res.json({ account });
+      const snapshots = await adapter.getAllAccountsSnapshot();
+      res.json({ account, snapshots });
     } catch (err) {
       sendErr(res, err, 400);
     }

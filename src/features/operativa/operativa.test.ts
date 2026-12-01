@@ -11,7 +11,9 @@ import {
 } from '../../../server/trading/paperEngine';
 import { evaluatePortfolioPosition } from '../portfolio/engine/valuation';
 import type { PortfolioProfile } from '../portfolio/engine/types';
+import type { WyckoffCandle } from '../wyckoff-studio/types';
 import { mergePaperProfilesIntoPortfolios } from './utils/paperPortfolioSync';
+import { buildWyckoffOrderProposal } from './utils/wyckoffProposal';
 
 describe('Operativa Paper Trading — Motor de Órdenes Condicionales y Carteras', () => {
   it('permite crear cuenta, ajustar capital y comisiones, operar cortos y calcular P&L exacto', () => {
@@ -233,5 +235,60 @@ describe('Operativa Paper Trading — Motor de Órdenes Condicionales y Carteras
       { EUR: 1 }
     );
     assert.ok(evalPos.nativePnL > 75, `Se esperaba P&L positivo en corto, recibido ${evalPos.nativePnL}`);
+
+    // Al hacer Reset Cero, la cartera Paper vinculada queda completamente limpia y la manual intacta
+    resetPaperAccount(store, acc.id);
+    const mergedAfterReset = mergePaperProfilesIntoPortfolios(merged, [
+      {
+        account: acc,
+        metrics: computeAccountMetrics(store, acc.id),
+        positions: store.positions.filter((p) => p.accountId === acc.id),
+      },
+    ]);
+    assert.equal(mergedAfterReset.length, 2);
+    assert.equal(mergedAfterReset[0].id, 'manual_1');
+    assert.equal(mergedAfterReset[1].positions.length, 0);
+    assert.equal(mergedAfterReset[1].cashBalance, acc.initialCapital);
+  });
+
+  it('genera propuestas Wyckoff editables de Compra, Venta y Auto con SL y TP1/TP2 coherentes', () => {
+    const candles: WyckoffCandle[] = [];
+    const baseTime = Date.UTC(2025, 0, 1);
+    for (let i = 0; i < 60; i++) {
+      // Caída inicial seguida de rango lateral de acumulación y ruptura alcista
+      const base =
+        i < 15
+          ? 120 - i * 1.3
+          : i < 48
+          ? 100 + Math.sin(i * 0.7) * 4 + (i === 42 ? -4.5 : 0)
+          : 103 + (i - 48) * 0.9;
+      candles.push({
+        time: baseTime + i * 86400 * 1000,
+        open: base - 0.5,
+        high: base + 1.8,
+        low: base - 1.7,
+        close: base + 0.4,
+        volume: i === 42 || i === 52 ? 4500 : 1200 + (i % 5) * 100,
+      });
+    }
+
+    const lastClose = candles[candles.length - 1].close;
+    const autoProp = buildWyckoffOrderProposal(candles, 'AUTO', 2, lastClose);
+    const buyProp = buildWyckoffOrderProposal(candles, 'BUY', 2, lastClose);
+    const sellProp = buildWyckoffOrderProposal(candles, 'SELL', 2, lastClose);
+
+    assert.ok(autoProp, 'Debe devolver propuesta AUTO');
+    assert.ok(buyProp, 'Debe devolver propuesta BUY');
+    assert.ok(sellProp, 'Debe devolver propuesta SELL');
+
+    assert.equal(buyProp.side, 'BUY');
+    assert.ok(buyProp.sl < buyProp.entry, `BUY SL (${buyProp.sl}) < entry (${buyProp.entry})`);
+    assert.ok(buyProp.tp1 > buyProp.entry, `BUY TP1 (${buyProp.tp1}) > entry (${buyProp.entry})`);
+    assert.ok(buyProp.tp2 >= buyProp.tp1, `BUY TP2 (${buyProp.tp2}) >= TP1 (${buyProp.tp1})`);
+
+    assert.equal(sellProp.side, 'SELL');
+    assert.ok(sellProp.sl > sellProp.entry, `SELL SL (${sellProp.sl}) > entry (${sellProp.entry})`);
+    assert.ok(sellProp.tp1 < sellProp.entry, `SELL TP1 (${sellProp.tp1}) < entry (${sellProp.entry})`);
+    assert.ok(sellProp.tp2 <= sellProp.tp1, `SELL TP2 (${sellProp.tp2}) <= TP1 (${sellProp.tp1})`);
   });
 });
