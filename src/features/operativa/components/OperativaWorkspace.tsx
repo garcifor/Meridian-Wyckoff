@@ -4,6 +4,7 @@ import {
   Briefcase,
   ChevronDown,
   ChevronUp,
+  ClipboardList,
   FlaskConical,
   GitBranch,
   Plug,
@@ -170,8 +171,11 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
   // Account modal & bottom panel
   const [accountModalMode, setAccountModalMode] = useState<'edit' | 'create' | 'brokers' | null>(null);
   const [bottomTab, setBottomTab] = useState<'positions' | 'orders' | 'history' | 'metrics'>(
-    'positions'
+    'orders'
   );
+  const [orderStatusFilter, setOrderStatusFilter] = useState<
+    'all' | 'pending' | 'filled' | 'cancelled'
+  >('all');
   const [bottomCollapsed, setBottomCollapsed] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -716,6 +720,9 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
 
       const filledCount = data.executions?.length || 0;
       const totalOrders = data.orders?.length || 1;
+      setBottomCollapsed(false);
+      setBottomTab('orders');
+      setOrderStatusFilter('all');
       showToast(
         filledCount > 0
           ? `✅ Orden ejecutada (${symbol} × ${qty.toFixed(2)}). ${
@@ -794,6 +801,20 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
     () => orders.filter((o) => o.status === 'WORKING' || o.status === 'PENDING_TRIGGER'),
     [orders]
   );
+  const filledOrdersAll = useMemo(
+    () => orders.filter((o) => o.status === 'FILLED'),
+    [orders]
+  );
+  const cancelledOrdersAll = useMemo(
+    () => orders.filter((o) => o.status === 'CANCELLED' || o.status === 'REJECTED'),
+    [orders]
+  );
+  const visibleOrders = useMemo(() => {
+    if (orderStatusFilter === 'pending') return activeOrdersAll;
+    if (orderStatusFilter === 'filled') return filledOrdersAll;
+    if (orderStatusFilter === 'cancelled') return cancelledOrdersAll;
+    return orders;
+  }, [orders, activeOrdersAll, filledOrdersAll, cancelledOrdersAll, orderStatusFilter]);
 
   const indicatorChips: Array<{ key: keyof OperativaIndicatorsState; label: string }> = [
     { key: 'sma20', label: 'SMA 20' },
@@ -811,7 +832,7 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
   const curr = selectedAccount?.baseCurrency || 'EUR';
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-[#0B101B] text-slate-100">
+    <div className="h-[calc(100vh-56px)] flex flex-col overflow-hidden bg-[#0B101B] text-slate-100">
       {/* BARRA SUPERIOR 1: CUENTA PAPER + MÉTRICAS EN VIVO + ACCIONES DE CUENTA */}
       <div className="border-b border-slate-800 bg-[#0F1523] px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex flex-wrap items-center gap-2">
@@ -871,6 +892,26 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setBottomTab('orders');
+              setBottomCollapsed(false);
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-mono font-semibold cursor-pointer transition ${
+              bottomTab === 'orders' && !bottomCollapsed
+                ? 'border-sky-500/60 bg-sky-500/20 text-sky-100'
+                : 'border-slate-700 bg-[#0B101B] text-slate-200 hover:border-sky-500/60'
+            }`}
+            title="Ver listado de órdenes pendientes, condicionadas y realizadas"
+          >
+            <ClipboardList className="w-3.5 h-3.5 text-sky-400" />
+            <span>Órdenes</span>
+            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-sky-300">
+              {activeOrdersAll.length} pend · {filledOrdersAll.length} real
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={() => setAccountModalMode('edit')}
@@ -1033,8 +1074,8 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
       </div>
 
       {/* ZONA CENTRAL: GRAN GRÁFICO + VENTANA DESPLEGABLE DE AJUSTE FINAL */}
-      <div className="flex-1 flex min-h-[380px] relative overflow-hidden">
-        <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 flex min-h-0 relative overflow-hidden">
+        <div className="flex-1 flex flex-col min-w-0 min-h-0">
           {/* Tira de lectura OHLCV + Indicadores */}
           <div className="px-3 py-1 border-b border-slate-800/80 bg-[#0B101B] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-300 shrink-0">
             <span className="truncate">
@@ -1050,7 +1091,7 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
             </span>
           </div>
 
-          <div className="flex-1 relative min-h-[320px] bg-[#0B101B]">
+          <div className="flex-1 relative min-h-0 bg-[#0B101B]">
             <canvas ref={canvasRef} className="w-full h-full block" />
             {toastMsg && (
               <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 rounded-lg border border-sky-500/50 bg-slate-900/95 px-4 py-1.5 text-xs text-slate-100 shadow-xl">
@@ -1088,9 +1129,12 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
           <div className="flex flex-wrap items-center gap-1 text-xs">
             {(
               [
+                {
+                  id: 'orders',
+                  label: `Órdenes (${orders.length}) · ${activeOrdersAll.length} pend. / ${filledOrdersAll.length} real.`,
+                },
                 { id: 'positions', label: `Posiciones Abiertas (${openPositions.length})` },
-                { id: 'orders', label: `Órdenes Activas / Condicionales (${activeOrdersAll.length})` },
-                { id: 'history', label: `Ejecuciones (${executions.length})` },
+                { id: 'history', label: `Libro de Ejecuciones (${executions.length})` },
                 { id: 'metrics', label: 'Evolución y Métricas' },
               ] as const
             ).map((t) => (
@@ -1130,7 +1174,7 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
         </div>
 
         {!bottomCollapsed && (
-          <div className="h-[195px] overflow-auto px-3 py-2">
+          <div className="h-[225px] overflow-auto px-3 py-2">
             {bottomTab === 'positions' && (
               openPositions.length === 0 ? (
                 <div className="h-full flex items-center justify-center text-xs text-slate-500 font-mono">
@@ -1223,72 +1267,159 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
             )}
 
             {bottomTab === 'orders' && (
-              activeOrdersAll.length === 0 ? (
-                <div className="h-full flex items-center justify-center text-xs text-slate-500 font-mono">
-                  No hay órdenes pendientes ni condicionales activas.
-                </div>
-              ) : (
-                <table className="w-full text-xs font-mono text-left">
-                  <thead className="text-[10px] uppercase text-slate-500 border-b border-slate-800">
-                    <tr>
-                      <th className="py-1.5 pr-3">Activo</th>
-                      <th className="py-1.5 pr-3">Estado</th>
-                      <th className="py-1.5 pr-3">Clase / Rol</th>
-                      <th className="py-1.5 pr-3">Lado · Tipo</th>
-                      <th className="py-1.5 pr-3">Unid.</th>
-                      <th className="py-1.5 pr-3">Precio / Trigger</th>
-                      <th className="py-1.5 text-right">Acción</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/70">
-                    {activeOrdersAll.map((o) => (
-                      <tr key={o.id} className="hover:bg-slate-800/30">
-                        <td className="py-1.5 pr-3 font-bold text-white">{o.symbol}</td>
-                        <td className="py-1.5 pr-3">
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                              o.status === 'PENDING_TRIGGER'
-                                ? 'bg-purple-500/15 text-purple-300 border border-purple-500/30'
-                                : 'bg-sky-500/15 text-sky-300 border border-sky-500/30'
-                            }`}
-                          >
-                            {o.status === 'PENDING_TRIGGER' ? '⏳ CONDICIONADA' : 'ACTIVA'}
-                          </span>
-                        </td>
-                        <td className="py-1.5 pr-3 text-slate-300">
-                          <span className="inline-flex items-center gap-1">
-                            {(o.parentOrderId || o.ocoGroupId) && (
-                              <GitBranch className="w-3 h-3 text-purple-400" />
-                            )}
-                            {o.orderClass} · {o.role || 'ENTRY'}
-                          </span>
-                        </td>
-                        <td className="py-1.5 pr-3">
-                          <span className={o.side === 'BUY' ? 'text-emerald-400' : 'text-rose-400'}>
-                            {o.side}
-                          </span>{' '}
-                          {o.type}
-                        </td>
-                        <td className="py-1.5 pr-3">{o.quantity}</td>
-                        <td className="py-1.5 pr-3 text-amber-200">
-                          {o.limitPrice !== undefined ? `Lim ${o.limitPrice.toFixed(decimals)} ` : ''}
-                          {o.stopPrice !== undefined ? `Stop ${o.stopPrice.toFixed(decimals)} ` : ''}
-                          {o.trailPercent ? `(Trail ${o.trailPercent}%)` : ''}
-                        </td>
-                        <td className="py-1.5 text-right">
-                          <button
-                            type="button"
-                            onClick={() => void handleCancelOrder(o.id)}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 text-[10.5px] cursor-pointer"
-                          >
-                            <X className="w-3 h-3" /> Cancelar
-                          </button>
-                        </td>
-                      </tr>
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex items-center rounded-md border border-slate-800 bg-[#0B101B] p-0.5 text-[10.5px] font-mono">
+                    {(
+                      [
+                        { id: 'all', label: `Todas (${orders.length})` },
+                        { id: 'pending', label: `Pendientes / Activas (${activeOrdersAll.length})` },
+                        { id: 'filled', label: `Realizadas (${filledOrdersAll.length})` },
+                        { id: 'cancelled', label: `Canceladas (${cancelledOrdersAll.length})` },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setOrderStatusFilter(f.id)}
+                        className={`px-2.5 py-1 rounded cursor-pointer transition ${
+                          orderStatusFilter === f.id
+                            ? 'bg-sky-600/25 text-sky-200 font-semibold'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
                     ))}
-                  </tbody>
-                </table>
-              )
+                  </div>
+                  <span className="text-[10px] font-mono text-slate-500">
+                    Haz clic en cualquier ticker para abrirlo en el gráfico · Arrastra las líneas pendientes para modificar precio
+                  </span>
+                </div>
+
+                {visibleOrders.length === 0 ? (
+                  <div className="py-10 flex items-center justify-center text-xs text-slate-500 font-mono">
+                    No hay órdenes en este filtro. Pulsa Compra o Venta arriba para lanzar tu primera orden.
+                  </div>
+                ) : (
+                  <table className="w-full text-xs font-mono text-left">
+                    <thead className="text-[10px] uppercase text-slate-500 border-b border-slate-800">
+                      <tr>
+                        <th className="py-1.5 pr-3">Fecha</th>
+                        <th className="py-1.5 pr-3">Activo</th>
+                        <th className="py-1.5 pr-3">Estado</th>
+                        <th className="py-1.5 pr-3">Clase / Rol</th>
+                        <th className="py-1.5 pr-3">Lado · Tipo</th>
+                        <th className="py-1.5 pr-3">Unid.</th>
+                        <th className="py-1.5 pr-3">Precio / Trigger / Fill</th>
+                        <th className="py-1.5 pr-3">Comisión</th>
+                        <th className="py-1.5 text-right">Acción</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {visibleOrders.map((o) => {
+                        const isPending = o.status === 'WORKING' || o.status === 'PENDING_TRIGGER';
+                        const isFilled = o.status === 'FILLED';
+                        const ts = o.filledAt || o.updatedAt || o.createdAt;
+                        return (
+                          <tr key={o.id} className="hover:bg-slate-800/30">
+                            <td className="py-1.5 pr-3 text-slate-400 whitespace-nowrap">
+                              {new Date(ts).toLocaleString('es-ES', {
+                                day: '2-digit',
+                                month: '2-digit',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </td>
+                            <td className="py-1.5 pr-3">
+                              <button
+                                type="button"
+                                onClick={() => void loadMarketData(o.symbol, timeframe, true, true)}
+                                className="font-bold text-sky-300 hover:underline cursor-pointer"
+                              >
+                                {o.symbol}
+                              </button>
+                            </td>
+                            <td className="py-1.5 pr-3">
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold whitespace-nowrap ${
+                                  o.status === 'PENDING_TRIGGER'
+                                    ? 'bg-purple-500/15 text-purple-300 border border-purple-500/30'
+                                    : o.status === 'WORKING'
+                                    ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30'
+                                    : isFilled
+                                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35'
+                                    : 'bg-slate-800 text-slate-400 border border-slate-700'
+                                }`}
+                              >
+                                {o.status === 'PENDING_TRIGGER'
+                                  ? '⏳ CONDICIONADA'
+                                  : o.status === 'WORKING'
+                                  ? 'PENDIENTE'
+                                  : isFilled
+                                  ? '✅ REALIZADA'
+                                  : 'CANCELADA'}
+                              </span>
+                            </td>
+                            <td className="py-1.5 pr-3 text-slate-300 whitespace-nowrap">
+                              <span className="inline-flex items-center gap-1">
+                                {(o.parentOrderId || o.ocoGroupId) && (
+                                  <GitBranch className="w-3 h-3 text-purple-400" />
+                                )}
+                                {o.orderClass} · {o.role || 'ENTRY'}
+                              </span>
+                            </td>
+                            <td className="py-1.5 pr-3 whitespace-nowrap">
+                              <span className={o.side === 'BUY' ? 'text-emerald-400' : 'text-rose-400'}>
+                                {o.side}
+                              </span>{' '}
+                              {o.type}
+                            </td>
+                            <td className="py-1.5 pr-3">{o.quantity}</td>
+                            <td className="py-1.5 pr-3 text-amber-200 whitespace-nowrap">
+                              {isFilled && o.filledPrice !== undefined ? (
+                                <span className="text-emerald-300 font-semibold">
+                                  Fill {o.filledPrice.toFixed(decimals)}
+                                </span>
+                              ) : (
+                                <>
+                                  {o.limitPrice !== undefined
+                                    ? `Lim ${o.limitPrice.toFixed(decimals)} `
+                                    : ''}
+                                  {o.stopPrice !== undefined
+                                    ? `Stop ${o.stopPrice.toFixed(decimals)} `
+                                    : ''}
+                                  {o.trailPercent ? `(Trail ${o.trailPercent}%)` : ''}
+                                </>
+                              )}
+                            </td>
+                            <td className="py-1.5 pr-3 text-slate-400">
+                              {o.commissionPaid !== undefined
+                                ? `−${o.commissionPaid.toFixed(2)}`
+                                : '—'}
+                            </td>
+                            <td className="py-1.5 text-right">
+                              {isPending ? (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCancelOrder(o.id)}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 text-[10.5px] cursor-pointer"
+                                >
+                                  <X className="w-3 h-3" /> Cancelar
+                                </button>
+                              ) : (
+                                <span className="text-[10px] text-slate-500 truncate max-w-[140px] inline-block">
+                                  {o.notes || '—'}
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
             )}
 
             {bottomTab === 'history' && (
