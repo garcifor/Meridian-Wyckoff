@@ -30,6 +30,10 @@ import type {
   UpdateAccountRequest,
 } from '../../../../server/trading/types';
 import type { AssetProfile, FavoriteAsset } from '../../../types/market';
+import {
+  isSameSyncedAsset,
+  type SharedLiveQuote,
+} from '../../../shared/contracts/liveQuote';
 import type { WyckoffCandle } from '../../wyckoff-studio/types';
 import { normalizeAssetSyncKey } from '../../wyckoff-studio/utils/assetSync';
 import {
@@ -65,9 +69,12 @@ export interface OperativaLaunchRequest {
 interface OperativaWorkspaceProps {
   favorites: FavoriteAsset[];
   syncedAsset: Pick<AssetProfile, 'ticker' | 'name' | 'exchange' | 'currency' | 'assetClass'>;
+  sharedLiveQuote?: SharedLiveQuote | null;
+  isLiveStreaming?: boolean;
   isActive: boolean;
   launchRequest?: OperativaLaunchRequest | null;
   onActiveSymbolChange?: (symbol: string, name?: string) => void;
+  onLiveQuoteReceived?: (quote: SharedLiveQuote) => void;
   onPaperSnapshotsChanged?: (snapshots: PaperAccountSnapshotPayload[]) => void;
   onOpenCarteras?: (portfolioId?: string) => void;
 }
@@ -129,9 +136,12 @@ function makeInitialForm(spotPrice: number, decimals = 2): OrderDraftFormState {
 export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
   favorites,
   syncedAsset,
+  sharedLiveQuote = null,
+  isLiveStreaming = true,
   isActive,
   launchRequest,
   onActiveSymbolChange,
+  onLiveQuoteReceived,
   onPaperSnapshotsChanged,
   onOpenCarteras,
 }) => {
@@ -616,7 +626,61 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
     }
   }, [launchRequest, timeframe, fetchAccountsAndState, loadMarketData]);
 
-  // Cotización ligera en tiempo real (Last + Bid + Ask cada 3s)
+  // Evaluar órdenes condicionales Paper contra un tick en vivo
+  const sharedTickCounterRef = useRef(0);
+  const evaluateLiveQuoteOrders = useCallback(
+    async (targetSym: string, quote: OperativaLiveQuote) => {
+      const clean = targetSym.trim().toUpperCase();
+      if (!clean || !quote.price || quote.price <= 0) return;
+      try {
+        const evalRes = await fetch('/api/trading/evaluate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ticks: [
+              {
+                symbol: clean,
+                price: quote.price,
+                high: quote.ask,
+                low: quote.bid,
+              },
+            ],
+          }),
+        });
+        if (evalRes.ok) {
+          const evData = (await evalRes.json()) as { filledOrders?: TradingOrder[] };
+          if (evData.filledOrders && evData.filledOrders.length > 0) {
+            showToast(
+              `✅ ${evData.filledOrders.length} orden(es) ejecutada(s) en ${clean} @ ${quote.price.toFixed(
+                decimalsRef.current
+              )}`
+            );
+            await fetchAccountsAndState(undefined, { [clean]: quote.price });
+          }
+        }
+      } catch {
+        // ignore transient evaluation error
+      }
+    },
+    [fetchAccountsAndState, showToast]
+  );
+
+  // Sincronización directa desde el hub único de precios (Terminal + Wyckoff Studio + Operativa)
+  useEffect(() => {
+    if (!sharedLiveQuote || !symbol) return;
+    if (!isSameSyncedAsset(sharedLiveQuote.symbol, symbol)) return;
+    setLiveQuote(sharedLiveQuote);
+    chartRef.current?.updateLiveQuote(sharedLiveQuote);
+
+    if (isActive && autoRefresh) {
+      sharedTickCounterRef.current += 1;
+      if (sharedTickCounterRef.current % 2 === 0) {
+        void evaluateLiveQuoteOrders(symbol, sharedLiveQuote);
+      }
+    }
+  }, [sharedLiveQuote, symbol, isActive, autoRefresh, evaluateLiveQuoteOrders]);
+
+  // Cotización ligera en tiempo real (fallback cuando el símbolo difiere del hub o live hub está pausado)
   const fetchLiveQuoteTick = useCallback(
     async (targetSym: string, evaluateOrders = false) => {
       const clean = targetSym.trim().toUpperCase();
@@ -624,62 +688,52 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
       try {
         const res = await fetch(`/api/trading/quote?symbol=${encodeURIComponent(clean)}`);
         if (!res.ok) return;
-        const data = (await res.json()) as { quote?: OperativaLiveQuote };
+        const data = (await res.json()) as { quote?: SharedLiveQuote };
         if (!data.quote) return;
         setLiveQuote(data.quote);
         chartRef.current?.updateLiveQuote(data.quote);
+        onLiveQuoteReceived?.(data.quote);
 
         if (evaluateOrders && data.quote.price > 0) {
-          const evalRes = await fetch('/api/trading/evaluate', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              ticks: [
-                {
-                  symbol: clean,
-                  price: data.quote.price,
-                  high: data.quote.ask,
-                  low: data.quote.bid,
-                },
-              ],
-            }),
-          });
-          if (evalRes.ok) {
-            const evData = (await evalRes.json()) as { filledOrders?: TradingOrder[] };
-            if (evData.filledOrders && evData.filledOrders.length > 0) {
-              showToast(
-                `✅ ${evData.filledOrders.length} orden(es) ejecutada(s) en ${clean} @ ${data.quote.price.toFixed(
-                  decimalsRef.current
-                )}`
-              );
-              await fetchAccountsAndState(undefined, { [clean]: data.quote.price });
-            }
-          }
+          await evaluateLiveQuoteOrders(clean, data.quote);
         }
       } catch {
         // ignore transient quote error
       }
     },
-    [fetchAccountsAndState, showToast]
+    [evaluateLiveQuoteOrders, onLiveQuoteReceived]
   );
 
-  // Auto-refresh en tiempo real: precio + Bid/Ask cada 3s y velas cada 15s mientras está activo
+  // Auto-refresh en tiempo real: reutiliza el hub 3s cuando el activo coincide y refresca velas cada 15s
   useEffect(() => {
     if (!isActive || !autoRefresh || !symbol) return;
+    const hubCoversSymbol = isLiveStreaming && isSameSyncedAsset(syncedAsset.ticker, symbol);
     let tickCount = 0;
-    void fetchLiveQuoteTick(symbol, false);
-    const quoteTimer = window.setInterval(() => {
-      tickCount++;
-      void fetchLiveQuoteTick(symbol, tickCount % 2 === 0);
-    }, 3000);
+    let quoteTimer: number | null = null;
+    if (!hubCoversSymbol) {
+      void fetchLiveQuoteTick(symbol, false);
+      quoteTimer = window.setInterval(() => {
+        tickCount++;
+        void fetchLiveQuoteTick(symbol, tickCount % 2 === 0);
+      }, 3000);
+    }
     const candleTimer = window.setInterval(() => {
       void loadMarketData(symbol, timeframe, false, false, true);
     }, 15000);
     return () => {
-      window.clearInterval(quoteTimer);
+      if (quoteTimer !== null) window.clearInterval(quoteTimer);
       window.clearInterval(candleTimer);
     };
-  }, [isActive, autoRefresh, symbol, timeframe, fetchLiveQuoteTick, loadMarketData]);
+  }, [
+    isActive,
+    autoRefresh,
+    isLiveStreaming,
+    syncedAsset.ticker,
+    symbol,
+    timeframe,
+    fetchLiveQuoteTick,
+    loadMarketData,
+  ]);
 
   // Resize canvas when drawer or bottom panel toggles
   useEffect(() => {

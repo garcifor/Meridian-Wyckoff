@@ -262,6 +262,7 @@ export default function App() {
             isLoadingAnalysisCandles={market.isLoadingAnalysisCandles}
             selectedSummary={market.selectedSummary}
             selectedRealtimeTicks={market.selectedRealtimeTicks}
+            sharedLiveQuote={market.sharedLiveQuote}
             isLiveStreaming={market.isLiveStreaming}
             onSelectAsset={handleSelectAsset}
             onSelectMarketAsset={handleSelectMarketAsset}
@@ -294,6 +295,8 @@ export default function App() {
             <WyckoffStudioWorkspace
               favorites={watchlist.favorites}
               syncedAsset={market.selectedAsset}
+              sharedLiveQuote={market.sharedLiveQuote}
+              isLiveStreaming={market.isLiveStreaming}
               isActive={activeSection === 'wyckoff'}
               onActiveAssetChange={handleWyckoffAssetChange}
               launchRequest={wyckoffLaunchRequest}
@@ -307,8 +310,11 @@ export default function App() {
             <OperativaWorkspace
               favorites={watchlist.favorites}
               syncedAsset={market.selectedAsset}
+              sharedLiveQuote={market.sharedLiveQuote}
+              isLiveStreaming={market.isLiveStreaming}
               isActive={activeSection === 'operativa'}
               launchRequest={operativaLaunchRequest}
+              onLiveQuoteReceived={market.applyExternalLiveQuote}
               onActiveSymbolChange={(sym, name) =>
                 handleWyckoffAssetChange({
                   symbol: sym,

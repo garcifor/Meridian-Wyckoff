@@ -1,5 +1,6 @@
 import React from 'react';
 import { BellPlus, Bookmark, Brain, RefreshCw, Star } from 'lucide-react';
+import { isSameSyncedAsset, type SharedLiveQuote } from '../shared/contracts/liveQuote';
 import type { AssetProfile } from '../types/market';
 import {
   formatAssetPrice,
@@ -13,6 +14,8 @@ import { getAssetSourceSummary } from '../utils/fundamentalGlossary';
 
 interface AssetHeaderProps {
   asset: AssetProfile;
+  liveQuote?: SharedLiveQuote | null;
+  isLiveStreaming?: boolean;
   isFavorite: boolean;
   isPreferred: boolean;
   activeAlertsCount: number;
@@ -26,6 +29,8 @@ interface AssetHeaderProps {
 
 export const AssetHeader: React.FC<AssetHeaderProps> = ({
   asset,
+  liveQuote,
+  isLiveStreaming = false,
   isFavorite,
   isPreferred,
   activeAlertsCount,
@@ -109,7 +114,7 @@ export const AssetHeader: React.FC<AssetHeaderProps> = ({
                         s/ nominal
                       </span>
                     )}
-                    <span
+                      <span
                       className={`font-mono text-sm font-semibold tabular-nums ${
                         isPositive ? 'text-emerald-400' : 'text-rose-400'
                       }`}
@@ -117,6 +122,31 @@ export const AssetHeader: React.FC<AssetHeaderProps> = ({
                       {isPositive ? '+' : ''}
                       {formatAssetPrice(asset.change, asset, priceDecimals)} ({formatPercent(asset.changePercent)})
                     </span>
+                    {!isBondPercent && liveQuote && isSameSyncedAsset(liveQuote.symbol, asset.ticker) && (
+                      <span
+                        data-testid="terminal-live-bid-ask"
+                        className="inline-flex items-center gap-2 rounded border border-slate-700/80 bg-[#0B101B] px-2 py-0.5 text-[11px] font-mono tabular-nums"
+                        title="Precio y libro sincronizados en tiempo real con Wyckoff Studio y Operativa"
+                      >
+                        <span className="inline-flex items-center gap-1 text-emerald-300 font-semibold">
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              isLiveStreaming ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'
+                            }`}
+                          />
+                          LIVE
+                        </span>
+                        <span className="text-rose-300">
+                          BID <strong>{liveQuote.bid.toFixed(priceDecimals)}</strong>
+                        </span>
+                        <span className="text-emerald-300">
+                          ASK <strong>{liveQuote.ask.toFixed(priceDecimals)}</strong>
+                        </span>
+                        <span className="text-[10px] text-slate-500">
+                          {liveQuote.bidAskSource === 'real' ? 'L1' : 'Est.'}
+                        </span>
+                      </span>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400 font-mono tabular-nums mt-0.5">
                     <span>

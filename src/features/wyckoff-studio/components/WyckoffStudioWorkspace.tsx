@@ -19,6 +19,11 @@ import {
   Undo2,
 } from 'lucide-react';
 import type { OperativaLaunchRequest } from '../../operativa';
+import {
+  applyLiveQuoteToLastCandle,
+  isSameSyncedAsset,
+  type SharedLiveQuote,
+} from '../../../shared/contracts/liveQuote';
 import type { AssetProfile, FavoriteAsset } from '../../../types/market';
 import {
   WyckoffCanvasChart,
@@ -95,6 +100,8 @@ export interface WyckoffAssetSyncEvent {
 interface WyckoffStudioWorkspaceProps {
   favorites: FavoriteAsset[];
   syncedAsset: Pick<AssetProfile, 'ticker' | 'name' | 'exchange' | 'currency'>;
+  sharedLiveQuote?: SharedLiveQuote | null;
+  isLiveStreaming?: boolean;
   isActive: boolean;
   onActiveAssetChange?: (asset: WyckoffAssetSyncEvent) => void;
   launchRequest?: WyckoffLaunchRequest | null;
@@ -171,6 +178,8 @@ function htfSelectToInterval(ctxHtf: string): string {
 export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
   favorites,
   syncedAsset,
+  sharedLiveQuote = null,
+  isLiveStreaming = true,
   isActive,
   onActiveAssetChange,
   launchRequest,
@@ -250,7 +259,7 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
   const [driveConnected, setDriveConnected] = useState(false);
 
   // Live auto-refresh & Bar Replay
-  const [autoRefreshOn, setAutoRefreshOn] = useState(false);
+  const [autoRefreshOn, setAutoRefreshOn] = useState(true);
   const [replayActive, setReplayActive] = useState(false);
   const [replayIndex, setReplayIndex] = useState(0);
   const [replayPlaying, setReplayPlaying] = useState(false);
@@ -604,6 +613,10 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
       setSymbolInput(nextAsset.symbol);
       if (WYCKOFF_TIMEFRAMES.some((t) => t.value === tf)) setTimeframe(tf);
       setVisibleCandles(candles);
+
+      if (!isLive) {
+        chartRef.current?.updateLiveQuote(null);
+      }
 
       if (
         notifyParent &&
@@ -1012,10 +1025,33 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
     void loadLiveMarket(targetTicker, tf, prov, false, false, false);
   }, [isActive, syncedAsset.ticker, loadLiveMarket]);
 
+  const activeLiveQuote = useMemo(() => {
+    if (!currentAsset.isLive || replayActive || !autoRefreshOn || !isLiveStreaming) return null;
+    if (!sharedLiveQuote || !isSameSyncedAsset(sharedLiveQuote.symbol, currentAsset.symbol)) {
+      return null;
+    }
+    return sharedLiveQuote;
+  }, [currentAsset.isLive, currentAsset.symbol, replayActive, autoRefreshOn, isLiveStreaming, sharedLiveQuote]);
+
+  // Synchronize live tick & Bid/Ask directly onto Wyckoff canvas in real time
+  useEffect(() => {
+    if (!activeLiveQuote) {
+      chartRef.current?.updateLiveQuote(null);
+      return;
+    }
+    if (fullCandlesRef.current.length > 0) {
+      fullCandlesRef.current = applyLiveQuoteToLastCandle(
+        fullCandlesRef.current,
+        activeLiveQuote.price
+      );
+    }
+    chartRef.current?.updateLiveQuote(activeLiveQuote);
+  }, [activeLiveQuote]);
+
   // Auto-refresh interval (30s)
   useEffect(() => {
     if (autoRefreshTimerRef.current) clearInterval(autoRefreshTimerRef.current);
-    if (!autoRefreshOn) return;
+    if (!autoRefreshOn || !isActive) return;
     autoRefreshTimerRef.current = setInterval(() => {
       const a = assetRef.current;
       if (a.isLive && !replayActiveRef.current) {
@@ -1025,7 +1061,7 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
     return () => {
       if (autoRefreshTimerRef.current) clearInterval(autoRefreshTimerRef.current);
     };
-  }, [autoRefreshOn, loadLiveMarket]);
+  }, [autoRefreshOn, isActive, loadLiveMarket]);
 
   // Replay playback timer
   useEffect(() => {
@@ -1419,10 +1455,10 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
                 ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
                 : 'bg-[#0B101B] border-slate-700 text-slate-300 hover:border-slate-500'
             }`}
-            title="Refrescar en vivo cada 30s"
+            title="Streaming de precio en tiempo real sincronizado (cada 3s) y velas cada 30s"
           >
             <RefreshCw className={`w-3 h-3 ${autoRefreshOn ? 'animate-spin' : ''}`} />
-            <span>{autoRefreshOn ? 'Auto 30s' : 'Auto'}</span>
+            <span>{autoRefreshOn ? 'Live 3s' : 'Live Off'}</span>
           </button>
 
           <label
@@ -1739,10 +1775,31 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
         <main className="flex-1 min-w-0 flex flex-col min-h-[540px] xl:min-h-0">
           {/* Cabecera del gráfico + Favoritos rápidos + Selectores inline */}
           <div className="px-3 py-1.5 border-b border-slate-800 bg-[#0F1523]/70 flex flex-wrap items-center justify-between gap-2 shrink-0">
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
               <strong className="text-xs font-display text-slate-100 truncate">
                 {currentAsset.name} · {currentAsset.timeframe}
               </strong>
+              {activeLiveQuote && (
+                <span
+                  data-testid="wyckoff-live-price-pill"
+                  className="inline-flex items-center gap-2 rounded border border-slate-700/80 bg-[#0B101B] px-2 py-0.5 text-[10.5px] font-mono tabular-nums"
+                  title="Precio y Bid/Ask sincronizados en tiempo real con Terminal y Operativa"
+                >
+                  <span className="inline-flex items-center gap-1 text-white font-bold">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                    {activeLiveQuote.price.toFixed(currentAsset.decimals)}
+                  </span>
+                  <span className="text-rose-300">
+                    BID <strong>{activeLiveQuote.bid.toFixed(currentAsset.decimals)}</strong>
+                  </span>
+                  <span className="text-emerald-300">
+                    ASK <strong>{activeLiveQuote.ask.toFixed(currentAsset.decimals)}</strong>
+                  </span>
+                  <span className="text-[9.5px] text-slate-500">
+                    {activeLiveQuote.bidAskSource === 'real' ? 'L1' : 'Est.'}
+                  </span>
+                </span>
+              )}
               <span
                 className={`text-[10px] px-2 py-0.5 rounded-full font-semibold shrink-0 ${
                   currentAsset.isLive

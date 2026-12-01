@@ -1,3 +1,4 @@
+import type { SharedLiveQuote } from '../../../shared/contracts/liveQuote';
 import type {
   CandleSignal,
   CandleSignalsAnalysis,
@@ -102,6 +103,7 @@ export class WyckoffCanvasChart {
   drawings: WyckoffDrawing[] = [];
   pnfTargets: PnFTargetOverlay[] = [];
   tradeOverlay: TradeOverlayState | null = null;
+  liveQuote: SharedLiveQuote | null = null;
 
   activeTool: WyckoffDrawingTool = 'cursor';
   activeEventTag = 'Spring #2';
@@ -171,6 +173,24 @@ export class WyckoffCanvasChart {
       const maxStart = Math.max(0, this.candles.length - this.viewCount + this.rightPadBars);
       if (this.viewStart + this.viewCount < this.candles.length + 2) {
         this.viewStart = maxStart;
+      }
+    }
+    this.render();
+  }
+
+  updateLiveQuote(quote: SharedLiveQuote | null) {
+    this.liveQuote = quote;
+    if (quote && Number.isFinite(quote.price) && quote.price > 0 && this.candles.length > 0) {
+      const last = this.candles[this.candles.length - 1];
+      const nextHigh = Math.max(last.high, quote.price);
+      const nextLow = Math.min(last.low, quote.price);
+      if (last.close !== quote.price || last.high !== nextHigh || last.low !== nextLow) {
+        this.candles[this.candles.length - 1] = {
+          ...last,
+          close: quote.price,
+          high: nextHigh,
+          low: nextLow,
+        };
       }
     }
     this.render();
@@ -502,6 +522,9 @@ export class WyckoffCanvasChart {
 
     this._drawForegroundDrawings(ctx, C, L);
     if (this.draft) this._drawSingleDrawing(ctx, this.draft, L, true);
+    if (this.liveQuote && this.liveQuote.price > 0) {
+      this._drawLiveQuoteBidAsk(ctx, C, L);
+    }
 
     this._drawVolumePane(ctx, C, L);
     if (this.overlays.weisWave) this._drawWeisWavePane(ctx, C, L);
@@ -575,17 +598,92 @@ export class WyckoffCanvasChart {
 
     const last = this.candles[this.candles.length - 1];
     if (last) {
-      const yLast = this.priceToY(last.close);
+      const displayPrice =
+        this.liveQuote && this.liveQuote.price > 0 ? this.liveQuote.price : last.close;
+      const yLast = this.priceToY(displayPrice);
       if (yLast >= 0 && yLast <= L.priceH) {
-        const isUp = last.close >= last.open;
+        const isUp = displayPrice >= last.open;
         ctx.fillStyle = isUp ? C.bull : C.bear;
         ctx.fillRect(L.plotW + 1, yLast - 9, L.axisW - 2, 18);
         ctx.fillStyle = '#fff';
         ctx.font = 'bold 10.5px JetBrains Mono, monospace';
         ctx.textAlign = 'left';
-        ctx.fillText(this._formatPrice(last.close), L.plotW + 5, yLast);
+        ctx.fillText(this._formatPrice(displayPrice), L.plotW + 5, yLast);
       }
     }
+  }
+
+  private _drawLiveQuoteBidAsk(
+    ctx: CanvasRenderingContext2D,
+    C: ReturnType<WyckoffCanvasChart['_themeColors']>,
+    L: ChartLayout
+  ) {
+    const q = this.liveQuote;
+    if (!q || !Number.isFinite(q.price) || q.price <= 0) return;
+
+    const last = this.candles[this.candles.length - 1];
+    const isUp = last ? q.price >= last.open : true;
+    const liveColor = isUp ? C.bull : C.bear;
+    const yPrice = this.priceToY(q.price);
+    const yAsk = this.priceToY(q.ask);
+    const yBid = this.priceToY(q.bid);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, L.priceTop, L.plotW, L.priceH);
+    ctx.clip();
+
+    if (yPrice >= L.priceTop && yPrice <= L.priceTop + L.priceH) {
+      ctx.strokeStyle = isUp ? 'rgba(34,197,94,0.58)' : 'rgba(239,68,68,0.58)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(0, yPrice);
+      ctx.lineTo(L.plotW, yPrice);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    const microStart = Math.max(0, L.plotW - 118);
+    if (yAsk >= L.priceTop && yAsk <= L.priceTop + L.priceH) {
+      ctx.strokeStyle = 'rgba(16,185,129,0.5)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(microStart, yAsk);
+      ctx.lineTo(L.plotW, yAsk);
+      ctx.stroke();
+    }
+    if (yBid >= L.priceTop && yBid <= L.priceTop + L.priceH) {
+      ctx.strokeStyle = 'rgba(244,63,94,0.5)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(microStart, yBid);
+      ctx.lineTo(L.plotW, yBid);
+      ctx.stroke();
+    }
+
+    const askTxt = `ASK ${this._formatPrice(q.ask)}`;
+    const bidTxt = `BID ${this._formatPrice(q.bid)}`;
+    ctx.font = 'bold 9.5px JetBrains Mono, monospace';
+    const boxW = Math.max(ctx.measureText(askTxt).width, ctx.measureText(bidTxt).width) + 18;
+    const boxH = 30;
+    const boxX = L.plotW - boxW - 6;
+    const boxY = Math.max(L.priceTop + 6, Math.min(L.priceTop + L.priceH - boxH - 6, yPrice - boxH / 2));
+
+    ctx.fillStyle = this.theme === 'light' ? 'rgba(255,255,255,0.94)' : 'rgba(11,16,27,0.92)';
+    ctx.fillRect(boxX, boxY, boxW, boxH);
+    ctx.strokeStyle = liveColor;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(boxX, boxY, boxW, boxH);
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#10b981';
+    ctx.fillText(askTxt, boxX + 7, boxY + 9);
+    ctx.fillStyle = '#f43f5e';
+    ctx.fillText(bidTxt, boxX + 7, boxY + 21);
+
+    ctx.restore();
   }
 
   private _drawVolumeProfile(

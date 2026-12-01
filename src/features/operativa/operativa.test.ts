@@ -12,6 +12,11 @@ import {
 import { evaluatePortfolioPosition } from '../portfolio/engine/valuation';
 import type { PortfolioProfile } from '../portfolio/engine/types';
 import type { WyckoffCandle } from '../wyckoff-studio/types';
+import {
+  applyLiveQuoteToLastCandle,
+  isSameSyncedAsset,
+  normalizeQuoteSyncKey,
+} from '../../shared/contracts/liveQuote';
 import { mergePaperProfilesIntoPortfolios } from './utils/paperPortfolioSync';
 import { buildWyckoffOrderProposal } from './utils/wyckoffProposal';
 
@@ -290,5 +295,27 @@ describe('Operativa Paper Trading — Motor de Órdenes Condicionales y Carteras
     assert.ok(sellProp.sl > sellProp.entry, `SELL SL (${sellProp.sl}) > entry (${sellProp.entry})`);
     assert.ok(sellProp.tp1 < sellProp.entry, `SELL TP1 (${sellProp.tp1}) < entry (${sellProp.entry})`);
     assert.ok(sellProp.tp2 <= sellProp.tp1, `SELL TP2 (${sellProp.tp2}) <= TP1 (${sellProp.tp1})`);
+  });
+
+  it('sincroniza claves de activo (BTC-USD <-> BTCUSDT) y aplica ticks live a la última vela sin mutar el array origen', () => {
+    assert.equal(normalizeQuoteSyncKey('BTCUSDT'), 'BTC-USD');
+    assert.equal(isSameSyncedAsset('BTC-USD', 'BTCUSDT'), true);
+    assert.equal(isSameSyncedAsset('ETHUSDC', 'eth-usd'), true);
+    assert.equal(isSameSyncedAsset('AAPL', 'MSFT'), false);
+
+    const bars = [
+      { open: 100, high: 105, low: 98, close: 102 },
+      { open: 102, high: 104, low: 101, close: 103 },
+    ];
+    const updatedUp = applyLiveQuoteToLastCandle(bars, 107.5);
+    assert.equal(bars[1].close, 103); // inmutable
+    assert.equal(updatedUp[1].close, 107.5);
+    assert.equal(updatedUp[1].high, 107.5);
+    assert.equal(updatedUp[1].low, 101);
+
+    const updatedDown = applyLiveQuoteToLastCandle(updatedUp, 99.2);
+    assert.equal(updatedDown[1].close, 99.2);
+    assert.equal(updatedDown[1].low, 99.2);
+    assert.equal(updatedDown[1].high, 107.5);
   });
 });

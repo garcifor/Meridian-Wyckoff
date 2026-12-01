@@ -6,6 +6,7 @@ import { FundamentalAnalysisPanel } from '../../../components/FundamentalAnalysi
 import { TechnicalAnalysisPanel } from '../../../components/TechnicalAnalysisPanel';
 import { TechnicalChart } from '../../../components/TechnicalChart';
 import { WatchlistSidebar } from '../../../components/WatchlistSidebar';
+import type { SharedLiveQuote } from '../../../shared/contracts/liveQuote';
 import type {
   AssetProfile,
   CandleInterval,
@@ -45,6 +46,7 @@ interface TerminalWorkspaceProps {
   isLoadingAnalysisCandles: boolean;
   selectedSummary: TechnicalSummary;
   selectedRealtimeTicks: RealtimeTick[];
+  sharedLiveQuote?: SharedLiveQuote | null;
   isLiveStreaming: boolean;
   onSelectAsset: (ticker: string) => void;
   onSelectMarketAsset: (candidate: MarketAssetSelectionCandidate) => void;
@@ -90,6 +92,7 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
   isLoadingAnalysisCandles,
   selectedSummary,
   selectedRealtimeTicks,
+  sharedLiveQuote,
   isLiveStreaming,
   onSelectAsset,
   onSelectMarketAsset,
@@ -126,6 +129,8 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
       <div className="flex-1 min-w-0 flex flex-col overflow-y-auto">
         <AssetHeader
           asset={selectedAsset}
+          liveQuote={sharedLiveQuote}
+          isLiveStreaming={isLiveStreaming}
           isFavorite={isSelectedFavorite}
           isPreferred={isSelectedPreferred}
           activeAlertsCount={selectedAssetAlerts.filter((a) => a.status === 'active').length}

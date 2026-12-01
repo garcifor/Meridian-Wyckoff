@@ -5,6 +5,11 @@ import type {
   MarketFullQuoteResponse,
   MarketQuotesBatchResponse,
 } from '../../../shared/contracts/marketApi';
+import {
+  isSameSyncedAsset,
+  type SharedLiveQuote,
+} from '../../../shared/contracts/liveQuote';
+import { isDirectBondQuotedInPercent } from '../../../utils/formatters';
 import { readJsonStorage, writeJsonStorage } from '../../../shared/utils/storage';
 import type {
   AssetProfile,
@@ -66,6 +71,9 @@ export function useMarketRealtime({
   const [isLoadingAnalysisCandles, setIsLoadingAnalysisCandles] = useState(false);
   const [isLiveStreaming, setIsLiveStreaming] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [sharedLiveQuote, setSharedLiveQuote] = useState<SharedLiveQuote | null>(null);
+  const sharedLiveQuoteRef = useRef<SharedLiveQuote | null>(null);
+  sharedLiveQuoteRef.current = sharedLiveQuote;
 
   const [recentPeriodsState, setRecentPeriodsState] = useState<{
     displayed: ChartPeriod[];
@@ -171,8 +179,27 @@ export function useMarketRealtime({
         if (!resp.ok) return false;
         const data = (await resp.json()) as Partial<MarketFullQuoteResponse>;
         if (data.source === 'live' && data.price) {
-          const livePrice = data.price;
-          const livePrevClose = data.previousClose ?? livePrice;
+          const recentShared = sharedLiveQuoteRef.current;
+          const useFreshSharedPrice =
+            !fresh &&
+            recentShared &&
+            isSameSyncedAsset(recentShared.symbol, upper) &&
+            Date.now() - Date.parse(recentShared.timestamp) < 10_000 &&
+            recentShared.price > 0;
+          const livePrice = useFreshSharedPrice ? recentShared.price : data.price;
+          const livePrevClose =
+            (useFreshSharedPrice ? recentShared.previousClose : undefined) ??
+            data.previousClose ??
+            livePrice;
+          const resolvedChange = useFreshSharedPrice
+            ? Number((livePrice - livePrevClose).toFixed(livePrice < 2 ? 4 : 2))
+            : data.change;
+          const resolvedChangePct = useFreshSharedPrice
+            ? recentShared.changePct ??
+              (livePrevClose > 0
+                ? Number((((livePrice - livePrevClose) / livePrevClose) * 100).toFixed(2))
+                : data.changePercent)
+            : data.changePercent;
           const incomingHistory =
             data.history && data.history.length > 0 ? data.history : undefined;
           const incomingIntraday =
@@ -235,12 +262,12 @@ export function useMarketRealtime({
             return {
               ...prev,
               [upper]: {
-                price: data.price,
-                previousClose: data.previousClose,
-                change: data.change,
-                changePercent: data.changePercent,
-                dayHigh: data.dayHigh,
-                dayLow: data.dayLow,
+                price: livePrice,
+                previousClose: livePrevClose,
+                change: resolvedChange,
+                changePercent: resolvedChangePct,
+                dayHigh: Math.max(data.dayHigh ?? livePrice, livePrice),
+                dayLow: Math.min(data.dayLow && data.dayLow > 0 ? data.dayLow : livePrice, livePrice),
                 week52High: data.week52High,
                 week52Low: data.week52Low,
                 volume: data.volume,
@@ -645,13 +672,139 @@ export function useMarketRealtime({
     analysisInterval,
   ]);
 
+  const applyExternalLiveQuote = useCallback((quote: SharedLiveQuote) => {
+    if (!quote || !Number.isFinite(quote.price) || quote.price <= 0) return;
+    const active = selectedAssetRef.current;
+    const matchesActive = active ? isSameSyncedAsset(quote.symbol, active.ticker) : false;
+
+    if (matchesActive) {
+      setSharedLiveQuote(quote);
+    }
+
+    if (matchesActive && active && isDirectBondQuotedInPercent(active)) {
+      return;
+    }
+
+    const targetTicker = (matchesActive && active ? active.ticker : quote.symbol).toUpperCase();
+    const livePrice = quote.price;
+
+    setQuoteOverrides((prev) => {
+      const existing = prev[targetTicker];
+      const basePrevClose =
+        quote.previousClose && quote.previousClose > 0
+          ? quote.previousClose
+          : existing?.previousClose && existing.previousClose > 0
+          ? existing.previousClose
+          : matchesActive && active?.previousClose > 0
+          ? active.previousClose
+          : livePrice;
+
+      const nextChange = Number((livePrice - basePrevClose).toFixed(livePrice < 2 ? 4 : 2));
+      const nextChangePct =
+        typeof quote.changePct === 'number' && Number.isFinite(quote.changePct)
+          ? quote.changePct
+          : basePrevClose > 0
+          ? Number((((livePrice - basePrevClose) / basePrevClose) * 100).toFixed(2))
+          : 0;
+
+      const prevHigh = existing?.dayHigh ?? (matchesActive ? active?.dayHigh : undefined) ?? livePrice;
+      const prevLow = existing?.dayLow ?? (matchesActive ? active?.dayLow : undefined) ?? livePrice;
+
+      return {
+        ...prev,
+        [targetTicker]: {
+          ...(existing || {}),
+          price: livePrice,
+          previousClose: basePrevClose,
+          change: nextChange,
+          changePercent: nextChangePct,
+          dayHigh: Math.max(prevHigh > 0 ? prevHigh : livePrice, livePrice),
+          dayLow: Math.min(prevLow > 0 ? prevLow : livePrice, livePrice),
+          lastUpdatedAt: quote.timestamp || new Date().toISOString(),
+          dataSource: 'live',
+        },
+      };
+    });
+
+    if (matchesActive && active) {
+      const existingTicks = realtimeTicksRef.current[targetTicker] ?? [];
+      if (
+        existingTicks.length === 0 ||
+        Math.abs(existingTicks[existingTicks.length - 1].price - livePrice) > 1e-6
+      ) {
+        setRealtimeTicksByTicker((prev) => ({
+          ...prev,
+          [targetTicker]: reconcileRealtimeTicksWithPrice(prev[targetTicker] ?? [], {
+            ticker: targetTicker,
+            price: livePrice,
+            previousClose: quote.previousClose ?? active.previousClose ?? livePrice,
+            assetClass: active.assetClass,
+          }),
+        }));
+      }
+
+      const existing1s = oneSecondCandlesRef.current[targetTicker];
+      if (existing1s && existing1s.length > 0) {
+        const last1s = existing1s[existing1s.length - 1];
+        if (Math.abs(last1s.close - livePrice) > 1e-6) {
+          setOneSecondCandlesByTicker((prev) => ({
+            ...prev,
+            [targetTicker]: reconcileBarsWithLivePrice(prev[targetTicker] ?? existing1s, livePrice),
+          }));
+        }
+      }
+    }
+  }, []);
+
+  const fetchSharedLiveTick = useCallback(
+    async (ticker: string) => {
+      const clean = ticker.trim().toUpperCase();
+      if (!clean) return false;
+      try {
+        const res = await fetch(`/api/trading/quote?symbol=${encodeURIComponent(clean)}`);
+        if (!res.ok) return false;
+        const data = (await res.json()) as { quote?: SharedLiveQuote };
+        if (data.quote && Number.isFinite(data.quote.price) && data.quote.price > 0) {
+          applyExternalLiveQuote(data.quote);
+          return true;
+        }
+      } catch {
+        // Ignore transient network errors
+      }
+      return false;
+    },
+    [applyExternalLiveQuote]
+  );
+
+  // Unified 3s real-time quote hub shared by Terminal, Wyckoff Studio, and Operativa
+  useEffect(() => {
+    const active = selectedAssetRef.current;
+    if (!active?.ticker) return;
+    setSharedLiveQuote((prev) =>
+      prev && isSameSyncedAsset(prev.symbol, active.ticker) ? prev : null
+    );
+    if (!isLiveStreaming || isDirectBondQuotedInPercent(active)) return;
+
+    void fetchSharedLiveTick(active.ticker);
+    const timer = window.setInterval(() => {
+      const current = selectedAssetRef.current;
+      if (!current?.ticker || isDirectBondQuotedInPercent(current)) return;
+      void fetchSharedLiveTick(current.ticker);
+    }, 3_000);
+
+    return () => window.clearInterval(timer);
+  }, [selectedAsset.ticker, isLiveStreaming, fetchSharedLiveTick]);
+
   const handleRefreshQuote = useCallback(async () => {
     const asset = selectedAssetRef.current;
     if (!asset) return;
     setIsRefreshing(true);
-    await fetchLiveQuoteForTicker(asset.ticker, intradayRange, true);
+    await Promise.all([
+      fetchLiveQuoteForTicker(asset.ticker, intradayRange, true),
+      isDirectBondQuotedInPercent(asset) ? Promise.resolve(false) : fetchSharedLiveTick(asset.ticker),
+    ]);
     setIsRefreshing(false);
-  }, [fetchLiveQuoteForTicker, intradayRange]);
+  }, [fetchLiveQuoteForTicker, fetchSharedLiveTick, intradayRange]);
 
   const toggleStreaming = useCallback(() => setIsLiveStreaming((v) => !v), []);
 
@@ -701,6 +854,8 @@ export function useMarketRealtime({
     isLoadingAnalysisCandles,
     isLiveStreaming,
     isRefreshing,
+    sharedLiveQuote,
+    applyExternalLiveQuote,
     fetchLiveQuoteForTicker,
     refreshTickersBatch,
     applyImportedLiveProfiles,
