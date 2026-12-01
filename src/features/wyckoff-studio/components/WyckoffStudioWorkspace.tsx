@@ -19,7 +19,15 @@ import {
   Undo2,
 } from 'lucide-react';
 import type { AssetProfile, FavoriteAsset } from '../../../types/market';
-import { WyckoffCanvasChart } from '../chart/WyckoffCanvasChart';
+import {
+  WyckoffCanvasChart,
+  type WyckoffChartHoverHit,
+} from '../chart/WyckoffCanvasChart';
+import {
+  getWyckoffGuideById,
+  resolveWyckoffHoverHelp,
+  type WyckoffHoverDescriptor,
+} from '../data/wyckoffGuides';
 import {
   SETUP_OPTIONS,
   TOOL_HINTS,
@@ -56,6 +64,12 @@ import { exportWyckoffReportPDF } from '../utils/reportPdf';
 import { AssetSelectorModal } from './AssetSelectorModal';
 import { PointAndFigureModal } from './PointAndFigureModal';
 import { ReferenceGuideModal } from './ReferenceGuideModal';
+import { WyckoffDeepDiveModal } from './WyckoffDeepDiveModal';
+import {
+  WyckoffFloatingHelpCard,
+  WyckoffInlineHelpPopover,
+} from './WyckoffHoverHelpCard';
+import { WyckoffMethodologyGuideModal } from './WyckoffMethodologyGuideModal';
 import { WyckoffRightPanel, type RightPanelTab } from './WyckoffRightPanel';
 
 export interface WyckoffLaunchRequest {
@@ -247,6 +261,127 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
   const [assetModalOpen, setAssetModalOpen] = useState(false);
   const [pnfModalOpen, setPnfModalOpen] = useState(false);
   const [refModalOpen, setRefModalOpen] = useState(false);
+
+  // Ayuda dinámica (hover sobre etiquetas/elementos del gráfico) + Informe completo
+  const [dynamicHelpEnabled, setDynamicHelpEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      const saved = window.localStorage.getItem('meridian_wyckoff_dynamic_help');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [activeGuideId, setActiveGuideId] = useState<string | null>(null);
+  const [fullGuideModalOpen, setFullGuideModalOpen] = useState(false);
+  const [fullGuideFocusId, setFullGuideFocusId] = useState<string | null>(null);
+  const [canvasHoverCard, setCanvasHoverCard] = useState<{
+    hitId: string;
+    descriptor: WyckoffHoverDescriptor;
+    anchor: { x: number; y: number };
+  } | null>(null);
+
+  const dynamicHelpRef = useRef(dynamicHelpEnabled);
+  dynamicHelpRef.current = dynamicHelpEnabled;
+  const hoverOpenTimerRef = useRef<number | null>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
+  const hoveringHelpCardRef = useRef(false);
+  const dismissedHitIdRef = useRef<string | null>(null);
+  const activeHoverHitIdRef = useRef<string | null>(null);
+  activeHoverHitIdRef.current = canvasHoverCard?.hitId || null;
+
+  const activeGuide = useMemo(
+    () => (activeGuideId ? getWyckoffGuideById(activeGuideId) || null : null),
+    [activeGuideId]
+  );
+
+  const handleOpenFullDocument = useCallback((focusId?: string) => {
+    setFullGuideFocusId(focusId || null);
+    setFullGuideModalOpen(true);
+  }, []);
+
+  const clearCanvasHoverTimers = useCallback(() => {
+    if (hoverOpenTimerRef.current !== null) {
+      window.clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = null;
+    }
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('meridian_wyckoff_dynamic_help', String(dynamicHelpEnabled));
+    } catch {
+      // ignore storage errors
+    }
+    if (!dynamicHelpEnabled) {
+      clearCanvasHoverTimers();
+      setCanvasHoverCard(null);
+    }
+  }, [dynamicHelpEnabled, clearCanvasHoverTimers]);
+
+  useEffect(() => () => clearCanvasHoverTimers(), [clearCanvasHoverTimers]);
+
+  const handleCanvasHoverHit = useCallback(
+    (hit: WyckoffChartHoverHit | null) => {
+      if (!dynamicHelpRef.current) {
+        clearCanvasHoverTimers();
+        setCanvasHoverCard(null);
+        return;
+      }
+
+      if (!hit) {
+        dismissedHitIdRef.current = null;
+        if (hoverOpenTimerRef.current !== null) {
+          window.clearTimeout(hoverOpenTimerRef.current);
+          hoverOpenTimerRef.current = null;
+        }
+        if (!hoveringHelpCardRef.current) {
+          if (hoverCloseTimerRef.current !== null) {
+            window.clearTimeout(hoverCloseTimerRef.current);
+          }
+          hoverCloseTimerRef.current = window.setTimeout(() => {
+            if (!hoveringHelpCardRef.current) {
+              setCanvasHoverCard(null);
+            }
+          }, 340);
+        }
+        return;
+      }
+
+      if (dismissedHitIdRef.current === hit.id) return;
+
+      if (hoverCloseTimerRef.current !== null) {
+        window.clearTimeout(hoverCloseTimerRef.current);
+        hoverCloseTimerRef.current = null;
+      }
+
+      // Si ya estamos mostrando este mismo elemento, mantener la ventana fija para poder pulsar el botón cómodamente
+      if (activeHoverHitIdRef.current === hit.id) {
+        return;
+      }
+
+      if (hoverOpenTimerRef.current !== null) {
+        window.clearTimeout(hoverOpenTimerRef.current);
+      }
+      hoverOpenTimerRef.current = window.setTimeout(() => {
+        if (!dynamicHelpRef.current) return;
+        const descriptor = resolveWyckoffHoverHelp(hit.kind, hit.rawTag);
+        setCanvasHoverCard({
+          hitId: hit.id,
+          descriptor,
+          anchor: { x: hit.clientX, y: hit.clientY },
+        });
+      }, 150);
+    },
+    [clearCanvasHoverTimers]
+  );
+
+  const handleCanvasHoverHitRef = useRef(handleCanvasHoverHit);
+  handleCanvasHoverHitRef.current = handleCanvasHoverHit;
 
   // Refs for fresh state inside chart callbacks
   const assetRef = useRef(currentAsset);
@@ -747,6 +882,9 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
           )}${wTxt}${tTxt}`
         );
       },
+      onHoverElement: (hit) => {
+        handleCanvasHoverHitRef.current(hit);
+      },
       onDrawingsChanged: (nextDrawings) => {
         setDrawings([...nextDrawings]);
         const latestRange = chart.getLatestRange();
@@ -1179,14 +1317,19 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
     { id: 'scenario', icon: '⇢', label: 'Escen.', title: 'Flecha de Escenario' },
   ];
 
-  const overlayChips: Array<{ key: keyof WyckoffOverlaysState; label: string; title: string }> = [
-    { key: 'volumeProfile', label: 'VP', title: 'Volume Profile (VPOC, VAH, VAL)' },
-    { key: 'weisWave', label: 'Weis', title: 'Indicador Weis Wave Volume' },
-    { key: 'vwap', label: 'VWAP', title: 'VWAP Institucional' },
-    { key: 'vsaSignals', label: 'VSA', title: 'Velas SOSbar, SOWbar, No Supply, No Demand' },
-    { key: 'bogomazov', label: 'Giro', title: 'Giros de Control (Bogomazov)' },
-    { key: 'sot', label: 'SOT', title: 'Shortening of the Thrust (SOT)' },
-    { key: 'cleanLevelsOnly', label: 'Solo Niveles', title: 'Limpiar vista dejando solo niveles' },
+  const overlayChips: Array<{
+    key: keyof WyckoffOverlaysState;
+    label: string;
+    title: string;
+    helpKind: string;
+  }> = [
+    { key: 'volumeProfile', label: 'VP', title: 'Volume Profile (VPOC, VAH, VAL)', helpKind: 'volume_profile' },
+    { key: 'weisWave', label: 'Weis', title: 'Indicador Weis Wave Volume', helpKind: 'weis_wave' },
+    { key: 'vwap', label: 'VWAP', title: 'VWAP Institucional', helpKind: 'vwap' },
+    { key: 'vsaSignals', label: 'VSA', title: 'Velas SOSbar, SOWbar, No Supply, No Demand', helpKind: 'vsa_signals' },
+    { key: 'bogomazov', label: 'Giro', title: 'Giros de Control (Bogomazov)', helpKind: 'bogomazov' },
+    { key: 'sot', label: 'SOT', title: 'Shortening of the Thrust (SOT)', helpKind: 'sot' },
+    { key: 'cleanLevelsOnly', label: 'Solo Niveles', title: 'Limpiar vista dejando solo niveles', helpKind: 'clean_levels' },
   ];
 
   const eventGroups: Array<{ code: 'A' | 'B' | 'C' | 'D' | 'E' | 'CTX'; label: string }> = [
@@ -1294,21 +1437,28 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
           {overlayChips.map((chip) => {
             const active = overlays[chip.key];
             return (
-              <button
+              <WyckoffInlineHelpPopover
                 key={chip.key}
-                type="button"
-                title={chip.title}
-                onClick={() =>
-                  setOverlays((prev) => ({ ...prev, [chip.key]: !prev[chip.key] }))
-                }
-                className={`px-2 py-1 text-[11px] font-semibold rounded border transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-blue-600/20 border-blue-500/60 text-blue-300'
-                    : 'bg-[#0B101B] border-slate-800 text-slate-400 hover:text-slate-200'
-                }`}
+                kind={chip.helpKind}
+                rawTag={chip.label}
+                enabled={dynamicHelpEnabled}
+                onOpenDeepDive={setActiveGuideId}
               >
-                {chip.label}
-              </button>
+                <button
+                  type="button"
+                  title={dynamicHelpEnabled ? undefined : chip.title}
+                  onClick={() =>
+                    setOverlays((prev) => ({ ...prev, [chip.key]: !prev[chip.key] }))
+                  }
+                  className={`px-2 py-1 text-[11px] font-semibold rounded border transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-blue-600/20 border-blue-500/60 text-blue-300'
+                      : 'bg-[#0B101B] border-slate-800 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {chip.label}
+                </button>
+              </WyckoffInlineHelpPopover>
             );
           })}
         </div>
@@ -1348,14 +1498,39 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
             P&amp;F
           </button>
 
+          <div className="inline-flex items-center rounded-md border border-sky-500/40 bg-sky-500/10 overflow-hidden">
+            <label
+              className="inline-flex items-center gap-1.5 px-2 py-1.5 text-[11px] font-mono text-slate-200 hover:bg-sky-500/15 cursor-pointer select-none border-r border-sky-500/30"
+              title="Activar o desactivar la ventana de ayuda emergente al pasar el ratón por las etiquetas y elementos del gráfico"
+            >
+              <input
+                type="checkbox"
+                checked={dynamicHelpEnabled}
+                onChange={(e) => setDynamicHelpEnabled(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-slate-600 bg-[#0B101B] accent-sky-400 cursor-pointer"
+              />
+              <span className="hidden sm:inline">Ayuda dinámica</span>
+            </label>
+
+            <button
+              type="button"
+              onClick={() => handleOpenFullDocument()}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-mono font-semibold text-sky-200 hover:bg-sky-500/25 hover:text-white cursor-pointer"
+              title="Abrir informe completo de la Metodología Wyckoff (Imprimir / PDF / Markdown)"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-sky-300" />
+              <span>Información</span>
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => setRefModalOpen(true)}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-700 bg-[#0B101B] text-slate-200 hover:border-blue-500/60 cursor-pointer"
-            title="Tablas y Esquemas del Libro"
+            className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded-md border border-slate-700 bg-[#0B101B] text-slate-200 hover:border-blue-500/60 cursor-pointer"
+            title="Tablas y Esquemas Rápidos del Libro"
           >
             <BookOpen className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Guía</span>
+            <span className="hidden lg:inline">Tablas</span>
           </button>
 
           <button
@@ -1672,32 +1847,39 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
             )}
           </div>
 
-          {/* Leyenda inferior */}
+          {/* Leyenda inferior (con ayuda dinámica al pasar el ratón) */}
           <div className="px-3 py-1.5 border-t border-slate-800 bg-[#0F1523] flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-slate-400 shrink-0">
             <div className="flex flex-wrap items-center gap-3">
-              <span className="inline-flex items-center gap-1">
-                <i className="w-2 h-2 rounded-full bg-emerald-500 inline-block" /> SOSbar
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <i className="w-2 h-2 rounded-full bg-rose-500 inline-block" /> SOWbar
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <i className="w-2 h-2 rounded-full bg-sky-400 inline-block" /> No Supply
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <i className="w-2 h-2 rounded-full bg-orange-400 inline-block" /> No Demand
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <i className="w-2 h-2 rounded-full bg-red-500 inline-block" /> VPOC
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <i className="w-2 h-2 rounded-full bg-amber-400 inline-block" /> VWAP
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <i className="w-2 h-2 rounded-full bg-purple-500 inline-block" /> Div. E/R
-              </span>
+              {[
+                { kind: 'sosbar', label: 'SOSbar', dot: 'bg-emerald-500' },
+                { kind: 'sowbar', label: 'SOWbar', dot: 'bg-rose-500' },
+                { kind: 'no_supply', label: 'No Supply', dot: 'bg-sky-400' },
+                { kind: 'no_demand', label: 'No Demand', dot: 'bg-orange-400' },
+                { kind: 'vpoc', label: 'VPOC', dot: 'bg-red-500' },
+                { kind: 'vwap', label: 'VWAP', dot: 'bg-amber-400' },
+                { kind: 'effort_divergence', label: 'Div. E/R', dot: 'bg-purple-500' },
+              ].map((item) => (
+                <WyckoffInlineHelpPopover
+                  key={item.kind}
+                  kind={item.kind}
+                  rawTag={item.label}
+                  enabled={dynamicHelpEnabled}
+                  onOpenDeepDive={setActiveGuideId}
+                >
+                  <span
+                    className={`inline-flex items-center gap-1 ${
+                      dynamicHelpEnabled ? 'hover:text-sky-300 cursor-help transition-colors' : ''
+                    }`}
+                  >
+                    <i className={`w-2 h-2 rounded-full ${item.dot} inline-block`} /> {item.label}
+                  </span>
+                </WyckoffInlineHelpPopover>
+              ))}
             </div>
             <span className="text-slate-500">
+              {dynamicHelpEnabled
+                ? 'Pasa el ratón por las etiquetas del gráfico para ver ayuda · '
+                : ''}
               Arrastra para mover · Rueda para zoom · Doble clic en un dibujo para eliminarlo
             </span>
           </div>
@@ -1807,6 +1989,59 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
       />
 
       <ReferenceGuideModal isOpen={refModalOpen} onClose={() => setRefModalOpen(false)} />
+
+      {/* Ventana emergente de ayuda dinámica sobre el gráfico Canvas */}
+      <WyckoffFloatingHelpCard
+        descriptor={dynamicHelpEnabled ? canvasHoverCard?.descriptor || null : null}
+        anchor={dynamicHelpEnabled ? canvasHoverCard?.anchor || null : null}
+        onMouseEnterCard={() => {
+          hoveringHelpCardRef.current = true;
+          if (hoverCloseTimerRef.current !== null) {
+            window.clearTimeout(hoverCloseTimerRef.current);
+            hoverCloseTimerRef.current = null;
+          }
+        }}
+        onMouseLeaveCard={() => {
+          hoveringHelpCardRef.current = false;
+          if (hoverCloseTimerRef.current !== null) {
+            window.clearTimeout(hoverCloseTimerRef.current);
+          }
+          hoverCloseTimerRef.current = window.setTimeout(() => {
+            if (!hoveringHelpCardRef.current) {
+              setCanvasHoverCard(null);
+            }
+          }, 260);
+        }}
+        onDismiss={() => {
+          hoveringHelpCardRef.current = false;
+          clearCanvasHoverTimers();
+          if (canvasHoverCard) {
+            dismissedHitIdRef.current = canvasHoverCard.hitId;
+          }
+          setCanvasHoverCard(null);
+        }}
+        onOpenDeepDive={(guideId) => {
+          hoveringHelpCardRef.current = false;
+          clearCanvasHoverTimers();
+          setCanvasHoverCard(null);
+          setActiveGuideId(guideId);
+        }}
+      />
+
+      {/* Modal de explicación extensa y ejemplos */}
+      <WyckoffDeepDiveModal
+        guide={activeGuide}
+        onClose={() => setActiveGuideId(null)}
+        onSelectGuide={(id) => setActiveGuideId(id)}
+        onOpenFullDocument={(focusId) => handleOpenFullDocument(focusId)}
+      />
+
+      {/* Informe completo de la Metodología Wyckoff (botón Información) */}
+      <WyckoffMethodologyGuideModal
+        open={fullGuideModalOpen}
+        initialSectionId={fullGuideFocusId}
+        onClose={() => setFullGuideModalOpen(false)}
+      />
     </div>
   );
 };

@@ -7,6 +7,8 @@ interface ChartHelpPopoverProps {
   guide: MacroIndicatorGuide;
   onOpenDeepDive: (guideId: string) => void;
   children: React.ReactNode;
+  /** Cuando es false, desactiva la ventana emergente al pasar el ratón */
+  enabled?: boolean;
   /** 'auto' posiciona encima/debajo del trigger; 'top-right-anchor' ancla a la esquina superior derecha del contenedor */
   placement?: 'auto' | 'top-right-anchor';
   className?: string;
@@ -25,6 +27,7 @@ export const ChartHelpPopover: React.FC<ChartHelpPopoverProps> = ({
   guide,
   onOpenDeepDive,
   children,
+  enabled = true,
   placement = 'auto',
   className = '',
 }) => {
@@ -89,7 +92,7 @@ export const ChartHelpPopover: React.FC<ChartHelpPopoverProps> = ({
   }, [placement]);
 
   const scheduleOpen = useCallback(() => {
-    if (dismissedInHoverRef.current) return;
+    if (!enabled || dismissedInHoverRef.current) return;
     if (closeTimerRef.current !== null) {
       window.clearTimeout(closeTimerRef.current);
       closeTimerRef.current = null;
@@ -99,7 +102,14 @@ export const ChartHelpPopover: React.FC<ChartHelpPopoverProps> = ({
       computeCoords();
       setOpen(true);
     }, 170);
-  }, [computeCoords, open]);
+  }, [computeCoords, enabled, open]);
+
+  useEffect(() => {
+    if (!enabled && open) {
+      clearTimers();
+      setOpen(false);
+    }
+  }, [enabled, open, clearTimers]);
 
   const scheduleClose = useCallback(() => {
     if (openTimerRef.current !== null) {

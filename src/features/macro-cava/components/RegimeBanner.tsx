@@ -20,6 +20,7 @@ interface RegimeBannerProps {
   regimeDetail: MacroRegimeDetail;
   signalsSummary: MacroSignalsSummary;
   onOpenGuide?: (guideId: string) => void;
+  dynamicHelpEnabled?: boolean;
 }
 
 const REGIME_STYLES: Record<
@@ -70,6 +71,7 @@ export const RegimeBanner: React.FC<RegimeBannerProps> = ({
   regimeDetail,
   signalsSummary,
   onOpenGuide,
+  dynamicHelpEnabled = true,
 }) => {
   const regimeKey = regimeDetail.regime || 'NEUTRAL';
   const style = REGIME_STYLES[regimeKey] || REGIME_STYLES.NEUTRAL;
@@ -83,7 +85,9 @@ export const RegimeBanner: React.FC<RegimeBannerProps> = ({
   const scoreCard = (
     <div
       className={`w-full rounded-lg border border-slate-800 bg-[#0B101B]/80 p-4 ${
-        guide && onOpenGuide ? 'transition hover:border-sky-500/35 cursor-help' : ''
+        guide && onOpenGuide && dynamicHelpEnabled
+          ? 'transition hover:border-sky-500/35 cursor-help'
+          : ''
       }`}
     >
       <div className="flex items-center justify-between mb-2">
@@ -226,7 +230,12 @@ export const RegimeBanner: React.FC<RegimeBannerProps> = ({
 
         <div className="flex flex-col gap-3 lg:min-w-[340px] lg:items-end">
           {guide && onOpenGuide ? (
-            <ChartHelpPopover guide={guide} onOpenDeepDive={onOpenGuide} className="w-full">
+            <ChartHelpPopover
+              guide={guide}
+              onOpenDeepDive={onOpenGuide}
+              enabled={dynamicHelpEnabled}
+              className="w-full"
+            >
               {scoreCard}
             </ChartHelpPopover>
           ) : (

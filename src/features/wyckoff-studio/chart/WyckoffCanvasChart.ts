@@ -20,6 +20,27 @@ import {
   detectSOT,
 } from '../engine/indicators';
 
+export interface WyckoffChartHoverHit {
+  id: string;
+  kind: string;
+  rawTag?: string;
+  clientX: number;
+  clientY: number;
+}
+
+interface HitRegion {
+  id: string;
+  kind: string;
+  rawTag?: string;
+  priority: number;
+  shape: 'rect' | 'line';
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  tolerance?: number;
+}
+
 export interface WyckoffChartCallbacks {
   onHoverCandle?: (
     idx: number,
@@ -27,6 +48,7 @@ export interface WyckoffChartCallbacks {
     signal: CandleSignal | undefined,
     weisBar: WeisWaveBar | undefined
   ) => void;
+  onHoverElement?: (hit: WyckoffChartHoverHit | null) => void;
   onDrawingsChanged?: (drawings: WyckoffDrawing[]) => void;
   onIndicatorsUpdated?: () => void;
   onReplayCut?: (idx: number) => void;
@@ -112,6 +134,8 @@ export class WyckoffCanvasChart {
 
   private resizeObserver: ResizeObserver | null = null;
   private boundHandlers: Array<() => void> = [];
+  private hitRegions: HitRegion[] = [];
+  private lastHoverHitId: string | null = null;
 
   constructor(canvas: HTMLCanvasElement, callbacks: WyckoffChartCallbacks = {}) {
     this.canvas = canvas;
@@ -360,9 +384,93 @@ export class WyckoffCanvasChart {
     return `${dd}/${mm} ${hh}:${mi}`;
   }
 
+  private _addRectHit(
+    id: string,
+    kind: string,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    priority: number,
+    rawTag?: string
+  ) {
+    this.hitRegions.push({
+      id,
+      kind,
+      rawTag,
+      priority,
+      shape: 'rect',
+      x1: x,
+      y1: y,
+      x2: x + w,
+      y2: y + h,
+    });
+  }
+
+  private _addLineHit(
+    id: string,
+    kind: string,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    priority: number,
+    tolerance = 6,
+    rawTag?: string
+  ) {
+    this.hitRegions.push({
+      id,
+      kind,
+      rawTag,
+      priority,
+      shape: 'line',
+      x1,
+      y1,
+      x2,
+      y2,
+      tolerance,
+    });
+  }
+
+  private _hitTest(mx: number, my: number): HitRegion | null {
+    let best: HitRegion | null = null;
+    for (let i = this.hitRegions.length - 1; i >= 0; i--) {
+      const r = this.hitRegions[i];
+      if (best && r.priority < best.priority) continue;
+
+      let hit = false;
+      if (r.shape === 'rect') {
+        const minX = Math.min(r.x1, r.x2);
+        const maxX = Math.max(r.x1, r.x2);
+        const minY = Math.min(r.y1, r.y2);
+        const maxY = Math.max(r.y1, r.y2);
+        hit = mx >= minX && mx <= maxX && my >= minY && my <= maxY;
+      } else {
+        const tol = r.tolerance ?? 6;
+        const dx = r.x2 - r.x1;
+        const dy = r.y2 - r.y1;
+        const lenSq = dx * dx + dy * dy;
+        let t = 0;
+        if (lenSq > 0) {
+          t = Math.max(0, Math.min(1, ((mx - r.x1) * dx + (my - r.y1) * dy) / lenSq));
+        }
+        const px = r.x1 + t * dx;
+        const py = r.y1 + t * dy;
+        const dist = Math.hypot(mx - px, my - py);
+        hit = dist <= tol;
+      }
+
+      if (hit && (!best || r.priority > best.priority)) {
+        best = r;
+      }
+    }
+    return best;
+  }
+
   render() {
     if (!this.width || !this.height) return;
     this._computeLayout();
+    this.hitRegions = [];
     const ctx = this.ctx;
     const C = this._themeColors();
     const L = this.layout;
@@ -505,14 +613,26 @@ export class WyckoffCanvasChart {
       ctx.fillStyle = bin.inValueArea ? C.vpVA : C.vpBar;
       ctx.fillRect(L.plotW - barW, yTop, barW, barH);
     }
+    this._addRectHit(
+      'vp_histogram',
+      'volume_profile',
+      L.plotW - maxBarW,
+      L.priceTop + 26,
+      maxBarW,
+      Math.max(40, L.priceH - 30),
+      20,
+      activeRange ? 'Volume Profile (Rango Anclado)' : 'Volume Profile (Rango Visible)'
+    );
 
     const yPoc = this.priceToY(vp.vpoc);
+    const pocStartX = activeRange ? Math.max(0, this.idxToX(s)) : 0;
     ctx.strokeStyle = C.vpoc;
     ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.moveTo(activeRange ? Math.max(0, this.idxToX(s)) : 0, yPoc);
+    ctx.moveTo(pocStartX, yPoc);
     ctx.lineTo(L.plotW, yPoc);
     ctx.stroke();
+    this._addLineHit('vp_vpoc_line', 'vpoc', pocStartX, yPoc, L.plotW, yPoc, 65, 6, 'VPOC');
 
     ctx.fillStyle = C.vpoc;
     ctx.fillRect(L.plotW - 52, yPoc - 8, 50, 15);
@@ -521,6 +641,7 @@ export class WyckoffCanvasChart {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('VPOC', L.plotW - 27, yPoc);
+    this._addRectHit('vp_vpoc_badge', 'vpoc', L.plotW - 54, yPoc - 10, 54, 20, 105, 'VPOC');
 
     ctx.setLineDash([4, 4]);
     ctx.strokeStyle = 'rgba(56,189,248,0.65)';
@@ -534,19 +655,25 @@ export class WyckoffCanvasChart {
     ctx.lineTo(L.plotW, yVal);
     ctx.stroke();
     ctx.setLineDash([]);
+    this._addLineHit('vp_vah_line', 'vah', L.plotW - maxBarW - 20, yVah, L.plotW, yVah, 62, 6, 'VAH');
+    this._addLineHit('vp_val_line', 'val', L.plotW - maxBarW - 20, yVal, L.plotW, yVal, 62, 6, 'VAL');
 
     ctx.fillStyle = '#38bdf8';
     ctx.font = '9px DM Sans, sans-serif';
     ctx.textAlign = 'right';
     ctx.fillText('VAH', L.plotW - 4, yVah - 6);
     ctx.fillText('VAL', L.plotW - 4, yVal + 7);
+    this._addRectHit('vp_vah_lbl', 'vah', L.plotW - 38, yVah - 14, 36, 16, 102, 'VAH');
+    this._addRectHit('vp_val_lbl', 'val', L.plotW - 38, yVal - 2, 36, 16, 102, 'VAL');
 
+    const vpTitle = activeRange ? 'VP: Rango Anclado' : 'VP: Rango Visible';
     ctx.fillStyle = 'rgba(15,23,42,0.72)';
     ctx.fillRect(L.plotW - 118, 6, 112, 16);
     ctx.fillStyle = '#93c5fd';
     ctx.font = '9.5px DM Sans, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(activeRange ? 'VP: Rango Anclado' : 'VP: Rango Visible', L.plotW - 62, 14);
+    ctx.fillText(vpTitle, L.plotW - 62, 14);
+    this._addRectHit('vp_header', 'volume_profile', L.plotW - 120, 4, 116, 20, 104, vpTitle);
     ctx.restore();
   }
 
@@ -611,6 +738,8 @@ export class WyckoffCanvasChart {
     ctx.lineWidth = 1.7;
     ctx.beginPath();
     let started = false;
+    let prevX = 0;
+    let prevY = 0;
     for (let i = L.startIdx; i <= L.endIdx; i++) {
       const v = this.vwapData[i];
       if (v === null || !Number.isFinite(v)) continue;
@@ -621,7 +750,10 @@ export class WyckoffCanvasChart {
         started = true;
       } else {
         ctx.lineTo(x, y);
+        this._addLineHit('vwap_line', 'vwap', prevX, prevY, x, y, 58, 7, 'VWAP');
       }
+      prevX = x;
+      prevY = y;
     }
     ctx.stroke();
     ctx.restore();
@@ -646,11 +778,13 @@ export class WyckoffCanvasChart {
         ctx.fillStyle = '#22c55e';
         ctx.fillText('▲', x, y);
         if (this.viewCount < 115) ctx.fillText('SOSb', x, y + 9);
+        this._addRectHit(`vsa_sos_${i}`, 'sosbar', x - 14, y - 8, 28, 22, 95, 'SOSb');
       } else if (s.sowBar) {
         const y = this.priceToY(c.high) - 9;
         ctx.fillStyle = '#ef4444';
         ctx.fillText('▼', x, y);
         if (this.viewCount < 115) ctx.fillText('SOWb', x, y - 9);
+        this._addRectHit(`vsa_sow_${i}`, 'sowbar', x - 14, y - 18, 28, 22, 95, 'SOWb');
       }
 
       if (s.noSupply) {
@@ -660,6 +794,7 @@ export class WyckoffCanvasChart {
         ctx.arc(x, y, 3, 0, Math.PI * 2);
         ctx.fill();
         if (this.viewCount < 90) ctx.fillText('NS', x, y + 10);
+        this._addRectHit(`vsa_ns_${i}`, 'no_supply', x - 10, y - 6, 20, 20, 92, 'NS');
       } else if (s.noDemand) {
         const y = this.priceToY(c.high) - 10;
         ctx.fillStyle = '#fb923c';
@@ -667,6 +802,7 @@ export class WyckoffCanvasChart {
         ctx.arc(x, y, 3, 0, Math.PI * 2);
         ctx.fill();
         if (this.viewCount < 90) ctx.fillText('ND', x, y - 8);
+        this._addRectHit(`vsa_nd_${i}`, 'no_demand', x - 10, y - 16, 20, 20, 92, 'ND');
       }
 
       if (s.effortDivergence) {
@@ -675,6 +811,7 @@ export class WyckoffCanvasChart {
         ctx.beginPath();
         ctx.arc(x, y, 3.2, 0, Math.PI * 2);
         ctx.fill();
+        this._addRectHit(`vsa_er_${i}`, 'effort_divergence', x - 8, y - 8, 16, 16, 94, 'Div. E/R');
       }
     }
     ctx.restore();
@@ -699,12 +836,14 @@ export class WyckoffCanvasChart {
         ctx.fillRect(x - 24, y - 7, 48, 14);
         ctx.fillStyle = '#4ade80';
         ctx.fillText('Giro ↑', x, y + 3);
+        this._addRectHit(`bog_bull_${i}`, 'bogomazov', x - 26, y - 9, 52, 18, 98, 'Giro ↑');
       } else {
         const y = this.priceToY(c.high) - 26;
         ctx.fillStyle = 'rgba(239,68,68,0.22)';
         ctx.fillRect(x - 24, y - 7, 48, 14);
         ctx.fillStyle = '#f87171';
         ctx.fillText('Giro ↓', x, y + 3);
+        this._addRectHit(`bog_bear_${i}`, 'bogomazov', x - 26, y - 9, 52, 18, 98, 'Giro ↓');
       }
     }
     ctx.restore();
@@ -741,6 +880,7 @@ export class WyckoffCanvasChart {
       ctx.font = 'bold 9.5px DM Sans, sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText('SOT', lx, ly + 3);
+      this._addRectHit(`sot_${ev.idx}`, 'sot', lx - 24, ly - 9, 48, 18, 99, 'SOT');
     }
     ctx.restore();
   }
@@ -822,6 +962,13 @@ export class WyckoffCanvasChart {
       ctx.fillText('Creek / Resistencia', x2 - 4, yTop - 6);
       ctx.fillStyle = '#22c55e';
       ctx.fillText('Ice / Soporte', x2 - 4, yBot + 12);
+      if (!isDraft) {
+        this._addLineHit(`rng_top_${d.id}`, 'creek', x1, yTop, x2, yTop, 66, 6, 'Creek / Resistencia');
+        this._addLineHit(`rng_bot_${d.id}`, 'ice', x1, yBot, x2, yBot, 66, 6, 'Ice / Soporte');
+        this._addLineHit(`rng_mid_${d.id}`, 'range_mid', x1, yMid, x2, yMid, 52, 5, '50% Equilibrio');
+        this._addRectHit(`rng_top_lbl_${d.id}`, 'creek', x2 - 115, yTop - 16, 114, 15, 102, 'Creek / Resistencia');
+        this._addRectHit(`rng_bot_lbl_${d.id}`, 'ice', x2 - 86, yBot + 2, 85, 16, 102, 'Ice / Soporte');
+      }
     } else if (d.type === 'channel') {
       const x1 = this.idxToX(d.idx1);
       const y1 = this.priceToY(d.price1);
@@ -852,6 +999,10 @@ export class WyckoffCanvasChart {
       ctx.moveTo(x1, y1b);
       ctx.lineTo(x2, y2b);
       ctx.stroke();
+      if (!isDraft) {
+        this._addLineHit(`ch_top_${d.id}`, 'channel', x1, y1, x2, y2, 60, 7, 'Canal');
+        this._addLineHit(`ch_bot_${d.id}`, 'channel', x1, y1b, x2, y2b, 60, 7, 'Canal');
+      }
     } else if (d.type === 'phase') {
       const x = this.idxToX(d.idx);
       ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
@@ -872,6 +1023,10 @@ export class WyckoffCanvasChart {
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       ctx.fillText(d.label || 'Fase', x + 10, 17);
+      if (!isDraft) {
+        this._addRectHit(`ph_lbl_${d.id}`, 'phase', x + 2, 6, 60, 22, 108, d.label || 'Fase');
+        this._addLineHit(`ph_line_${d.id}`, 'phase', x, 26, x, L.priceH, 48, 5, d.label || 'Fase');
+      }
     } else if (d.type === 'choch') {
       const x1 = this.idxToX(Math.min(d.startIdx, d.endIdx));
       const x2 = this.idxToX(Math.max(d.startIdx, d.endIdx));
@@ -886,12 +1041,18 @@ export class WyckoffCanvasChart {
       ctx.font = 'bold 10.5px DM Sans, sans-serif';
       ctx.textAlign = 'left';
       ctx.fillText('CHoCH', x1 + 5, y1 + 12);
+      if (!isDraft) {
+        this._addRectHit(`choch_lbl_${d.id}`, 'choch', x1, y1, 56, 20, 101, 'CHoCH');
+        this._addLineHit(`choch_top_${d.id}`, 'choch', x1, y1, x2, y1, 55, 5, 'CHoCH');
+        this._addLineHit(`choch_bot_${d.id}`, 'choch', x1, y2, x2, y2, 55, 5, 'CHoCH');
+      }
     } else if (d.type === 'liquidity') {
       const x1 = this.idxToX(Math.min(d.startIdx, d.endIdx));
       const x2 = this.idxToX(Math.max(d.startIdx, d.endIdx));
       const y1 = this.priceToY(Math.max(d.top, d.bottom));
       const y2 = this.priceToY(Math.min(d.top, d.bottom));
       const reached = Boolean(d.reached);
+      const liqLabel = reached ? '× Liquidez Alcanzada' : '+ Zona de Liquidez';
       ctx.fillStyle = reached ? 'rgba(148,163,184,0.16)' : 'rgba(239, 68, 68, 0.16)';
       ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
       ctx.strokeStyle = reached ? '#94a3b8' : '#f87171';
@@ -901,9 +1062,13 @@ export class WyckoffCanvasChart {
       ctx.font = 'bold 10px DM Sans, sans-serif';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(reached ? '× Liquidez Alcanzada' : '+ Zona de Liquidez', x1 + 6, (y1 + y2) / 2);
+      ctx.fillText(liqLabel, x1 + 6, (y1 + y2) / 2);
+      if (!isDraft) {
+        this._addRectHit(`liq_${d.id}`, 'liquidity', x1, y1, Math.max(12, x2 - x1), Math.max(12, y2 - y1), 72, liqLabel);
+      }
     } else if (d.type === 'hline') {
       const y = this.priceToY(d.price);
+      const hLabel = `${d.label || 'Nivel'} (${this._formatPrice(d.price)})`;
       ctx.strokeStyle = d.color || '#38bdf8';
       ctx.lineWidth = 1.4;
       ctx.setLineDash([6, 4]);
@@ -915,7 +1080,11 @@ export class WyckoffCanvasChart {
       ctx.fillStyle = d.color || '#38bdf8';
       ctx.font = 'bold 10px JetBrains Mono, monospace';
       ctx.textAlign = 'left';
-      ctx.fillText(`${d.label || 'Nivel'} (${this._formatPrice(d.price)})`, 8, y - 5);
+      ctx.fillText(hLabel, 8, y - 5);
+      if (!isDraft) {
+        this._addLineHit(`hl_${d.id}`, 'hline', 0, y, L.plotW, y, 60, 6, hLabel);
+        this._addRectHit(`hl_lbl_${d.id}`, 'hline', 6, y - 15, 130, 14, 96, hLabel);
+      }
     } else if (d.type === 'trendline') {
       const x1 = this.idxToX(d.idx1);
       const y1 = this.priceToY(d.price1);
@@ -927,6 +1096,9 @@ export class WyckoffCanvasChart {
       ctx.moveTo(x1, y1);
       ctx.lineTo(x2, y2);
       ctx.stroke();
+      if (!isDraft) {
+        this._addLineHit(`tl_${d.id}`, 'trendline', x1, y1, x2, y2, 62, 7, 'Línea de Tendencia');
+      }
     } else if (d.type === 'scenario') {
       const x1 = this.idxToX(d.idx1);
       const y1 = this.priceToY(d.price1);
@@ -950,6 +1122,9 @@ export class WyckoffCanvasChart {
       ctx.lineTo(x2 - 10 * Math.cos(angle + 0.45), y2 - 10 * Math.sin(angle + 0.45));
       ctx.closePath();
       ctx.fill();
+      if (!isDraft) {
+        this._addLineHit(`scn_${d.id}`, 'scenario', x1, y1, x2, y2, 68, 8, 'Escenario');
+      }
     } else if (d.type === 'event') {
       const x = this.idxToX(d.idx);
       const y = this.priceToY(d.price);
@@ -980,6 +1155,10 @@ export class WyckoffCanvasChart {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(tag, x, y + offsetY);
+      if (!isDraft) {
+        this._addRectHit(`ev_box_${d.id}`, 'event', x - tw / 2 - 2, y + offsetY - 10, tw + 4, 20, 112, tag);
+        this._addRectHit(`ev_dot_${d.id}`, 'event', x - 7, y - 7, 14, 14, 110, tag);
+      }
     }
 
     ctx.restore();
@@ -1022,6 +1201,8 @@ export class WyckoffCanvasChart {
       ctx.font = 'bold 10px JetBrains Mono, monospace';
       ctx.textAlign = 'left';
       ctx.fillText(`${label}: ${this._formatPrice(price)}`, xStart + 6, y - 4);
+      this._addLineHit(`trade_${label}`, 'trade_overlay', xStart, y, xEnd, y, 74, 6, label);
+      this._addRectHit(`trade_lbl_${label}`, 'trade_overlay', xStart + 4, y - 14, 150, 14, 100, label);
     };
 
     drawLine(t.entry, `ENTRADA (${t.dir})`, '#3b82f6');
@@ -1051,6 +1232,8 @@ export class WyckoffCanvasChart {
       ctx.font = 'bold 10px DM Sans, sans-serif';
       ctx.textAlign = 'left';
       ctx.fillText(`P&F ${pt.label}: ${this._formatPrice(pt.price)}`, 10, y - 5);
+      this._addLineHit(`pnf_${pt.label}`, 'pnf', 0, y, L.plotW, y, 64, 6, pt.label);
+      this._addRectHit(`pnf_lbl_${pt.label}`, 'pnf', 8, y - 15, 160, 15, 97, pt.label);
     }
     ctx.restore();
   }
@@ -1109,6 +1292,8 @@ export class WyckoffCanvasChart {
     ctx.font = 'bold 10px DM Sans, sans-serif';
     ctx.textAlign = 'left';
     ctx.fillText('VOLUMEN (MA20 · Clímax resaltado)', 8, L.volTop + 12);
+    this._addRectHit('vol_title', 'volume_pane', 4, L.volTop + 2, 215, 18, 100, 'VOLUMEN (MA20 · Clímax)');
+    this._addRectHit('vol_pane_area', 'volume_pane', 0, L.volTop, L.plotW, L.volH, 15, 'Panel de Volumen');
     ctx.restore();
 
     ctx.fillStyle = C.text;
@@ -1156,6 +1341,8 @@ export class WyckoffCanvasChart {
     ctx.font = 'bold 10px DM Sans, sans-serif';
     ctx.textAlign = 'left';
     ctx.fillText(`WEIS WAVE VOLUME (Umbral ${this.weisSensitivity.toFixed(1)}×ATR)`, 8, L.weisTop + 12);
+    this._addRectHit('weis_title', 'weis_wave', 4, L.weisTop + 2, 240, 18, 100, 'WEIS WAVE VOLUME');
+    this._addRectHit('weis_pane_area', 'weis_wave', 0, L.weisTop, L.plotW, L.weisH, 15, 'Weis Wave Volume');
     ctx.restore();
 
     ctx.fillStyle = C.text;
@@ -1240,6 +1427,28 @@ export class WyckoffCanvasChart {
         this._updateDraft(this.mouse.x, this.mouse.y);
       }
       this.render();
+
+      if (this.isPanning || this.draft) {
+        if (this.lastHoverHitId !== null) {
+          this.lastHoverHitId = null;
+          this.callbacks.onHoverElement?.(null);
+        }
+      } else if (this.callbacks.onHoverElement) {
+        const hit = this._hitTest(this.mouse.x, this.mouse.y);
+        if (hit) {
+          this.lastHoverHitId = hit.id;
+          this.callbacks.onHoverElement({
+            id: hit.id,
+            kind: hit.kind,
+            rawTag: hit.rawTag,
+            clientX: e.clientX,
+            clientY: e.clientY,
+          });
+        } else if (this.lastHoverHitId !== null) {
+          this.lastHoverHitId = null;
+          this.callbacks.onHoverElement(null);
+        }
+      }
     };
     el.addEventListener('mousemove', onMouseMove);
     this.boundHandlers.push(() => el.removeEventListener('mousemove', onMouseMove));
@@ -1247,6 +1456,10 @@ export class WyckoffCanvasChart {
     const onMouseLeave = () => {
       this.mouse.inside = false;
       this.isPanning = false;
+      if (this.lastHoverHitId !== null) {
+        this.lastHoverHitId = null;
+        this.callbacks.onHoverElement?.(null);
+      }
       this.render();
     };
     el.addEventListener('mouseleave', onMouseLeave);

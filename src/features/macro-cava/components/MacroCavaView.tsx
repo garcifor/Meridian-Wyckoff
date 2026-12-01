@@ -49,6 +49,26 @@ export const MacroCavaView: React.FC<MacroCavaViewProps> = ({ onAnalyzeTicker })
   const [activeGuideId, setActiveGuideId] = useState<string | null>(null);
   const [showFullDocModal, setShowFullDocModal] = useState(false);
   const [fullDocFocusId, setFullDocFocusId] = useState<string | null>(null);
+  const [dynamicHelpEnabled, setDynamicHelpEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      const saved = window.localStorage.getItem('meridian_macro_cava_dynamic_help');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'meridian_macro_cava_dynamic_help',
+        String(dynamicHelpEnabled)
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [dynamicHelpEnabled]);
 
   const activeGuide = useMemo(
     () => (activeGuideId ? getMacroGuideById(activeGuideId) || null : null),
@@ -155,15 +175,30 @@ export const MacroCavaView: React.FC<MacroCavaViewProps> = ({ onAnalyzeTicker })
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={() => handleOpenFullDocument()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-mono font-semibold text-sky-200 transition hover:bg-sky-500/25 hover:text-white cursor-pointer"
-              title="Abrir documento completo con la guía detallada de cada indicador"
-            >
-              <BookOpen className="h-3.5 w-3.5 text-sky-300" />
-              Información
-            </button>
+            <div className="inline-flex items-center rounded-lg border border-sky-500/40 bg-sky-500/10 overflow-hidden">
+              <label
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-mono text-slate-200 hover:bg-sky-500/15 cursor-pointer select-none border-r border-sky-500/30"
+                title="Activar o desactivar la ventana de ayuda emergente al pasar el ratón por los gráficos"
+              >
+                <input
+                  type="checkbox"
+                  checked={dynamicHelpEnabled}
+                  onChange={(e) => setDynamicHelpEnabled(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-slate-600 bg-[#0B101B] accent-sky-400 cursor-pointer"
+                />
+                <span>Ayuda dinámica</span>
+              </label>
+
+              <button
+                type="button"
+                onClick={() => handleOpenFullDocument()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono font-semibold text-sky-200 transition hover:bg-sky-500/25 hover:text-white cursor-pointer"
+                title="Abrir documento completo con la guía detallada de cada indicador"
+              >
+                <BookOpen className="h-3.5 w-3.5 text-sky-300" />
+                Información
+              </button>
+            </div>
 
             <button
               type="button"
@@ -240,12 +275,14 @@ export const MacroCavaView: React.FC<MacroCavaViewProps> = ({ onAnalyzeTicker })
               regimeDetail={data.regime_detail}
               signalsSummary={data.signals_summary}
               onOpenGuide={setActiveGuideId}
+              dynamicHelpEnabled={dynamicHelpEnabled}
             />
 
             <NetLiquidityChart
               series={data.chart_series}
               components={data.net_liquidity_components}
               onOpenGuide={setActiveGuideId}
+              dynamicHelpEnabled={dynamicHelpEnabled}
             />
 
             <section className="space-y-3">
@@ -254,7 +291,10 @@ export const MacroCavaView: React.FC<MacroCavaViewProps> = ({ onAnalyzeTicker })
                   01 · Pilares Críticos del Semáforo Global
                 </h3>
                 <span className="text-[11px] font-mono text-slate-500">
-                  Puntuación: ALCISTA (+1) · NEUTRAL (0) · ALERTA (−1) · Pasa el ratón sobre cada gráfico para ver la ayuda
+                  Puntuación: ALCISTA (+1) · NEUTRAL (0) · ALERTA (−1)
+                  {dynamicHelpEnabled
+                    ? ' · Pasa el ratón sobre cada gráfico para ver la ayuda'
+                    : ''}
                 </span>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -263,6 +303,7 @@ export const MacroCavaView: React.FC<MacroCavaViewProps> = ({ onAnalyzeTicker })
                     key={ind.id}
                     indicator={ind}
                     onOpenGuide={setActiveGuideId}
+                    dynamicHelpEnabled={dynamicHelpEnabled}
                   />
                 ))}
               </div>
@@ -283,6 +324,7 @@ export const MacroCavaView: React.FC<MacroCavaViewProps> = ({ onAnalyzeTicker })
                     key={ind.id}
                     indicator={ind}
                     onOpenGuide={setActiveGuideId}
+                    dynamicHelpEnabled={dynamicHelpEnabled}
                   />
                 ))}
               </div>
@@ -304,6 +346,7 @@ export const MacroCavaView: React.FC<MacroCavaViewProps> = ({ onAnalyzeTicker })
                     indicator={ind}
                     onAnalyzeTicker={onAnalyzeTicker}
                     onOpenGuide={setActiveGuideId}
+                    dynamicHelpEnabled={dynamicHelpEnabled}
                   />
                 ))}
               </div>

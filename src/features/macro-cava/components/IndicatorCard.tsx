@@ -20,6 +20,7 @@ interface IndicatorCardProps {
   indicator: MacroIndicatorCard;
   onAnalyzeTicker?: (ticker: string, title: string) => void;
   onOpenGuide?: (guideId: string) => void;
+  dynamicHelpEnabled?: boolean;
 }
 
 const SIGNAL_STYLES: Record<
@@ -124,6 +125,7 @@ export const IndicatorCard: React.FC<IndicatorCardProps> = ({
   indicator,
   onAnalyzeTicker,
   onOpenGuide,
+  dynamicHelpEnabled = true,
 }) => {
   const signal = indicator.signal || 'NEUTRAL';
   const style = SIGNAL_STYLES[signal] || SIGNAL_STYLES.NEUTRAL;
@@ -179,7 +181,12 @@ export const IndicatorCard: React.FC<IndicatorCardProps> = ({
                 </span>
               )}
               {guide && onOpenGuide && (
-                <ChartHelpPopover guide={guide} onOpenDeepDive={onOpenGuide} className="inline-flex">
+                <ChartHelpPopover
+                  guide={guide}
+                  onOpenDeepDive={onOpenGuide}
+                  enabled={dynamicHelpEnabled}
+                  className="inline-flex"
+                >
                   <button
                     type="button"
                     onClick={() => onOpenGuide(guide.id)}
@@ -269,7 +276,12 @@ export const IndicatorCard: React.FC<IndicatorCardProps> = ({
             <ChartHelpPopover
               guide={guide}
               onOpenDeepDive={onOpenGuide}
-              className="rounded-lg border border-transparent hover:border-sky-500/30 hover:bg-sky-500/[0.04] px-1 py-0.5 -mx-1 transition cursor-help"
+              enabled={dynamicHelpEnabled}
+              className={`rounded-lg border border-transparent px-1 py-0.5 -mx-1 transition ${
+                dynamicHelpEnabled
+                  ? 'hover:border-sky-500/30 hover:bg-sky-500/[0.04] cursor-help'
+                  : ''
+              }`}
             >
               <Sparkline data={indicator.sparkline} stroke={style.stroke} id={indicator.id} />
             </ChartHelpPopover>

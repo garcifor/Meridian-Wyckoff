@@ -19,6 +19,7 @@ interface NetLiquidityChartProps {
   series: MacroChartPoint[];
   components: NetLiquidityComponents;
   onOpenGuide?: (guideId: string) => void;
+  dynamicHelpEnabled?: boolean;
 }
 
 const RANGES = [
@@ -58,6 +59,7 @@ export const NetLiquidityChart: React.FC<NetLiquidityChartProps> = ({
   series,
   components,
   onOpenGuide,
+  dynamicHelpEnabled = true,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [range, setRange] = useState<(typeof RANGES)[number]['id']>('2Y');
@@ -343,6 +345,7 @@ export const NetLiquidityChart: React.FC<NetLiquidityChartProps> = ({
         <ChartHelpPopover
           guide={guide}
           onOpenDeepDive={onOpenGuide}
+          enabled={dynamicHelpEnabled}
           placement="top-right-anchor"
           className="relative px-2 py-2 bg-[#0F1523]"
         >

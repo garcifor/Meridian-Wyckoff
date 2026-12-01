@@ -2,6 +2,13 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { parseCsvOhlcv } from '../../../server/wyckoff/csvParser';
 import { getWyckoffPresets, getWyckoffPresetSummaries } from '../../../server/wyckoff/presets';
+import {
+  buildWyckoffMarkdownDocument,
+  getWyckoffGuideById,
+  resolveWyckoffHoverHelp,
+  WYCKOFF_GUIDE_ORDER,
+} from './data/wyckoffGuides';
+import { WYCKOFF_EVENTS } from './engine/constants';
 import { autoAnalyzeWyckoff } from './engine/copilot';
 import {
   analyzeCandleSignals,
@@ -193,5 +200,83 @@ describe('Wyckoff Studio — Copiloto Automático y Guiado', () => {
     });
     assert.equal(res.ok, true);
     assert.equal(res.verdict.action, 'SALIR');
+  });
+});
+
+describe('Wyckoff Studio — Ayuda Dinámica e Informe Metodológico', () => {
+  it('dispone de guía extensa (≥ media página) y ejemplos para los 18 capítulos de la metodología', () => {
+    assert.equal(WYCKOFF_GUIDE_ORDER.length, 18);
+
+    for (const id of WYCKOFF_GUIDE_ORDER) {
+      const guide = getWyckoffGuideById(id);
+      assert.ok(guide, `Falta capítulo Wyckoff para ${id}`);
+      assert.ok(guide.hoverSummary.length >= 80, `Resumen hover corto en ${id}`);
+      assert.ok(guide.examples.length >= 2, `Se esperan al menos 2 ejemplos en ${id}`);
+
+      const combinedText = [
+        ...guide.whatIsIt,
+        ...guide.howItWorks,
+        guide.formulaAndRules,
+        guide.readingKeys.alcista,
+        guide.readingKeys.neutral,
+        guide.readingKeys.alerta,
+        ...guide.howToUseInTrading,
+        ...guide.examples.flatMap((e) => [e.title, e.scenario, e.reading, e.outcome]),
+        guide.synergies,
+      ].join(' ');
+      const wordCount = combinedText.trim().split(/\s+/).length;
+      assert.ok(
+        wordCount >= 280,
+        `El capítulo ${id} tiene solo ${wordCount} palabras (mínimo esperado ≥ 280)`
+      );
+    }
+
+    const md = buildWyckoffMarkdownDocument();
+    assert.ok(md.includes('# Guía Completa de la Metodología Wyckoff'));
+    assert.ok(md.length > 35_000, 'El informe completo debería superar 35.000 caracteres');
+  });
+
+  it('resuelve ayuda específica para las 35 etiquetas de eventos y todos los elementos del gráfico', () => {
+    for (const ev of WYCKOFF_EVENTS) {
+      const desc = resolveWyckoffHoverHelp('event', ev.tag);
+      assert.ok(getWyckoffGuideById(desc.guideId), `guideId inválido para evento ${ev.tag}`);
+      assert.ok(desc.title.includes(ev.tag), `Título no incluye ${ev.tag}`);
+      assert.ok(desc.summary.length >= 40, `Resumen demasiado corto para ${ev.tag}`);
+    }
+
+    const canvasKinds = [
+      ['phase', 'Fase C'],
+      ['vpoc', 'VPOC'],
+      ['vah', 'VAH'],
+      ['val', 'VAL'],
+      ['volume_profile', 'VP: Rango Anclado'],
+      ['creek', 'Creek / Resistencia'],
+      ['ice', 'Ice / Soporte'],
+      ['range_mid', '50% Equilibrio'],
+      ['sosbar', 'SOSb'],
+      ['sowbar', 'SOWb'],
+      ['no_supply', 'NS'],
+      ['no_demand', 'ND'],
+      ['effort_divergence', 'Div. E/R'],
+      ['bogomazov', 'Giro ↑'],
+      ['sot', 'SOT'],
+      ['vwap', 'VWAP'],
+      ['channel', 'Canal'],
+      ['trendline', 'Línea'],
+      ['hline', 'Nivel'],
+      ['choch', 'CHoCH'],
+      ['liquidity', '+ Zona de Liquidez'],
+      ['scenario', 'Escenario'],
+      ['pnf', 'Clásico'],
+      ['trade_overlay', 'STOP LOSS'],
+      ['volume_pane', 'VOLUMEN'],
+      ['weis_wave', 'WEIS WAVE'],
+    ];
+
+    for (const [kind, tag] of canvasKinds) {
+      const desc = resolveWyckoffHoverHelp(kind, tag);
+      assert.ok(getWyckoffGuideById(desc.guideId), `guideId inválido para ${kind}`);
+      assert.ok(desc.summary.length >= 60, `Resumen demasiado corto para ${kind}`);
+    }
   });
 });
