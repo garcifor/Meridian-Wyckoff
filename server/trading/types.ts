@@ -221,6 +221,8 @@ export interface ModifyOrderRequest {
 
 export interface PaperTradingStore {
   version: number;
+  updatedAt?: string;
+  revision?: number;
   accounts: TradingAccount[];
   orders: TradingOrder[];
   positions: TradingPosition[];

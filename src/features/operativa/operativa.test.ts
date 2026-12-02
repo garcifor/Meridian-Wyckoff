@@ -1,5 +1,13 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
+import {
+  PaperBrokerAdapter,
+  isUntouchedDefaultPaperStore,
+  selectPreferredPaperStore,
+} from '../../../server/trading/paperBrokerAdapter';
 import {
   computeAccountMetrics,
   createInitialPaperStore,
@@ -317,5 +325,82 @@ describe('Operativa Paper Trading — Motor de Órdenes Condicionales y Carteras
     assert.equal(updatedDown[1].close, 99.2);
     assert.equal(updatedDown[1].low, 99.2);
     assert.equal(updatedDown[1].high, 107.5);
+  });
+
+  it('sincroniza Paper Trading con Google Drive entre dos PCs sin que un PC nuevo vacio sobrescriba operaciones reales', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'meridian-paper-sync-'));
+    try {
+      const pcALocal = path.join(tmpRoot, 'pc-a', 'paper-trading.json');
+      const pcBLocal = path.join(tmpRoot, 'pc-b', 'paper-trading.json');
+      const sharedDrive = path.join(tmpRoot, 'drive', 'Paper_Trading', 'paper-trading.json');
+
+      // 1. PC A arranca recién instalado (sin operaciones): NO debe subir un store vacío por defecto a Drive
+      const adapterA = new PaperBrokerAdapter(pcALocal, { drivePath: sharedDrive });
+      assert.equal(fs.existsSync(sharedDrive), false);
+      const stateA0 = await adapterA.getAccountState('paper_main');
+      assert.equal(stateA0.positions.length, 0);
+
+      // 2. PC B ya tenía 2 operaciones previas guardadas localmente (formato legacy sin revision ni store.updatedAt)
+      const legacyStore = createInitialPaperStore();
+      legacyStore.accounts[0].createdAt = '2025-01-01T10:00:00.000Z';
+      legacyStore.accounts[0].updatedAt = '2025-01-01T10:00:00.000Z';
+      placePaperOrder(legacyStore, {
+        accountId: 'paper_main',
+        symbol: 'AAPL',
+        side: 'BUY',
+        type: 'MARKET',
+        quantity: 5,
+        currentMarketPrice: 200,
+      });
+      placePaperOrder(legacyStore, {
+        accountId: 'paper_main',
+        symbol: 'MSFT',
+        side: 'BUY',
+        type: 'MARKET',
+        quantity: 3,
+        currentMarketPrice: 400,
+      });
+      fs.mkdirSync(path.dirname(pcBLocal), { recursive: true });
+      fs.writeFileSync(pcBLocal, JSON.stringify(legacyStore, null, 2), 'utf-8');
+
+      // Confirmar que untouched default nunca gana contra un store con operaciones aunque el default tenga fecha más nueva
+      const newerUntouched = createInitialPaperStore();
+      assert.equal(isUntouchedDefaultPaperStore(newerUntouched), true);
+      assert.equal(isUntouchedDefaultPaperStore(legacyStore), false);
+      const pref = selectPreferredPaperStore(newerUntouched, legacyStore);
+      assert.equal(pref.source, 'drive');
+
+      // 3. Al iniciar PC B, sube automáticamente sus 2 operaciones a Google Drive
+      const adapterB = new PaperBrokerAdapter(pcBLocal, { drivePath: sharedDrive });
+      assert.equal(fs.existsSync(sharedDrive), true);
+      const stateB = await adapterB.getAccountState('paper_main');
+      assert.equal(stateB.positions.length, 2);
+
+      // 4. PC A (ya en ejecución, sin reiniciar) recoge automáticamente las 2 operaciones desde Drive
+      const stateA1 = await adapterA.getAccountState('paper_main');
+      assert.equal(stateA1.positions.length, 2);
+      assert.equal(stateA1.executions.length, 2);
+      assert.equal(adapterA.getSyncStatus().driveSynced, true);
+
+      // 5. Una nueva orden en PC A se sincroniza hacia Drive y aparece en PC B
+      await adapterA.placeOrder({
+        accountId: 'paper_main',
+        symbol: 'NVDA',
+        side: 'BUY',
+        type: 'MARKET',
+        quantity: 2,
+        currentMarketPrice: 120,
+      });
+      const stateB2 = await adapterB.getAccountState('paper_main');
+      assert.equal(stateB2.positions.length, 3);
+
+      // 6. Un Reset Cero explícito en PC B sí se propaga a Drive y a PC A (no se confunde con default sin tocar)
+      await adapterB.resetAccount('paper_main');
+      const stateA2 = await adapterA.getAccountState('paper_main');
+      assert.equal(stateA2.positions.length, 0);
+      assert.equal(stateA2.executions.length, 0);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

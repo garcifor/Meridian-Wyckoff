@@ -45,7 +45,7 @@ export function registerTradingRoutes(app: Express): void {
     try {
       const accounts = await adapter.listAccounts();
       const snapshots = await adapter.getAllAccountsSnapshot();
-      res.json({ accounts, snapshots });
+      res.json({ accounts, snapshots, syncStatus: adapter.getSyncStatus() });
     } catch (err) {
       sendErr(res, err, 500);
     }
