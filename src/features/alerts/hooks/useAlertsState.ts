@@ -13,6 +13,27 @@ interface UseAlertsStateParams {
   selectedAsset: AssetProfile;
 }
 
+function buildAssetEvaluationContext(asset: AssetProfile): AssetEvaluationContext {
+  const closes = asset.history.map((b) => b.close);
+  const sma20Arr = calculateSMA(closes, 20);
+  const sma50Arr = calculateSMA(closes, 50);
+  const summary = computeTechnicalSummary(asset.history);
+  const n = closes.length;
+  return {
+    ticker: asset.ticker,
+    isin: asset.isin,
+    name: asset.name,
+    price: asset.price,
+    changePercent: asset.changePercent,
+    rsi14: summary.rsi14,
+    sma20: sma20Arr[n - 1] ?? null,
+    sma50: sma50Arr[n - 1] ?? null,
+    prevSma20: n >= 2 ? sma20Arr[n - 2] ?? null : null,
+    prevSma50: n >= 2 ? sma50Arr[n - 2] ?? null : null,
+    peRatio: asset.fundamentals.peRatio,
+  };
+}
+
 export function useAlertsState({ allAssets, selectedAsset }: UseAlertsStateParams) {
   const [alerts, setAlerts] = useState<PriceAlert[]>(() =>
     readJsonStorage(STORAGE_ALERTS, DEFAULT_ALERTS)
@@ -46,30 +67,29 @@ export function useAlertsState({ allAssets, selectedAsset }: UseAlertsStateParam
     setAlertsUpdatedAt(updatedAt);
   }, []);
 
+  const activeAlertTickersKey = useMemo(() => {
+    const tickers = Array.from(
+      new Set(
+        alerts
+          .filter((a) => a.status === 'active')
+          .map((a) => a.assetTicker.trim().toUpperCase())
+          .filter(Boolean)
+      )
+    ).sort();
+    return tickers.join(',');
+  }, [alerts]);
+
+  // Only compute heavy technical indicator contexts for assets that actually have active alerts
   const evalContexts = useMemo<Record<string, AssetEvaluationContext>>(() => {
+    if (!activeAlertTickersKey) return {};
+    const needed = new Set(activeAlertTickersKey.split(','));
     const map: Record<string, AssetEvaluationContext> = {};
     for (const asset of allAssets) {
-      const closes = asset.history.map((b) => b.close);
-      const sma20Arr = calculateSMA(closes, 20);
-      const sma50Arr = calculateSMA(closes, 50);
-      const summary = computeTechnicalSummary(asset.history);
-      const n = closes.length;
-      map[asset.ticker] = {
-        ticker: asset.ticker,
-        isin: asset.isin,
-        name: asset.name,
-        price: asset.price,
-        changePercent: asset.changePercent,
-        rsi14: summary.rsi14,
-        sma20: sma20Arr[n - 1] ?? null,
-        sma50: sma50Arr[n - 1] ?? null,
-        prevSma20: n >= 2 ? sma20Arr[n - 2] ?? null : null,
-        prevSma50: n >= 2 ? sma50Arr[n - 2] ?? null : null,
-        peRatio: asset.fundamentals.peRatio,
-      };
+      if (!needed.has(asset.ticker.toUpperCase())) continue;
+      map[asset.ticker] = buildAssetEvaluationContext(asset);
     }
     return map;
-  }, [allAssets]);
+  }, [allAssets, activeAlertTickersKey]);
 
   const runAlertEvaluation = useCallback(
     (currentAlerts: PriceAlert[], contexts: Record<string, AssetEvaluationContext>) => {
@@ -105,9 +125,18 @@ export function useAlertsState({ allAssets, selectedAsset }: UseAlertsStateParam
         createdAt: new Date().toISOString(),
       };
       const nextList = [newAlert, ...alerts];
+      const contextsForNew: Record<string, AssetEvaluationContext> = { ...evalContexts };
+      if (!contextsForNew[newAlert.assetTicker]) {
+        const targetAsset = allAssets.find(
+          (a) => a.ticker.toUpperCase() === newAlert.assetTicker.toUpperCase()
+        );
+        if (targetAsset) {
+          contextsForNew[targetAsset.ticker] = buildAssetEvaluationContext(targetAsset);
+        }
+      }
       const { updatedAlerts, newlyTriggered } = evaluateAllAlerts(
         nextList,
-        evalContexts,
+        contextsForNew,
         new Date().toISOString()
       );
       updateAlertsUserMutation(updatedAlerts);
@@ -115,7 +144,7 @@ export function useAlertsState({ allAssets, selectedAsset }: UseAlertsStateParam
         setTriggeredBanner((prev) => [...newlyTriggered, ...prev].slice(0, 4));
       }
     },
-    [alerts, evalContexts, updateAlertsUserMutation]
+    [alerts, allAssets, evalContexts, updateAlertsUserMutation]
   );
 
   const toggleAlertPause = useCallback((id: string) => {

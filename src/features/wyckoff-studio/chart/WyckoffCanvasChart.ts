@@ -1,4 +1,11 @@
 import type { SharedLiveQuote } from '../../../shared/contracts/liveQuote';
+import {
+  computeVisiblePriceCenter,
+  lockPriceRangeForTimeZoom,
+  scaleCenteredPriceRange,
+  type PriceAxisDragState,
+  type PriceRange,
+} from '../../../shared/utils/chartPriceScale';
 import type {
   CandleSignal,
   CandleSignalsAnalysis,
@@ -138,6 +145,19 @@ export class WyckoffCanvasChart {
   private boundHandlers: Array<() => void> = [];
   private hitRegions: HitRegion[] = [];
   private lastHoverHitId: string | null = null;
+  private manualPriceRange: PriceRange | null = null;
+  private priceScaleDrag: PriceAxisDragState | null = null;
+  private lastAutoPriceRange: PriceRange = { min: 0, max: 100 };
+  private renderRafId: number | null = null;
+  private pendingFullRender = false;
+  private lastHoverCandleIdx: number | null = null;
+  private baseCanvas: HTMLCanvasElement | null = null;
+  private baseCtx: CanvasRenderingContext2D | null = null;
+  private baseDirty = true;
+  private cachedVolumeProfile: {
+    key: string;
+    vp: ReturnType<typeof computeVolumeProfile>;
+  } | null = null;
 
   constructor(canvas: HTMLCanvasElement, callbacks: WyckoffChartCallbacks = {}) {
     this.canvas = canvas;
@@ -151,10 +171,62 @@ export class WyckoffCanvasChart {
   }
 
   destroy() {
+    if (this.renderRafId !== null) {
+      this._getWin().cancelAnimationFrame(this.renderRafId);
+      this.renderRafId = null;
+    }
     this.boundHandlers.forEach((off) => off());
     this.boundHandlers = [];
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
+  }
+
+  private scheduleRender(crosshairOnly = false) {
+    if (!crosshairOnly) {
+      this.pendingFullRender = true;
+    }
+    if (this.renderRafId !== null) return;
+    const win = this._getWin();
+    this.renderRafId = win.requestAnimationFrame(() => {
+      this.renderRafId = null;
+      const doFull = this.pendingFullRender || this.baseDirty || !this.baseCanvas;
+      this.pendingFullRender = false;
+      if (doFull) {
+        this.render();
+      } else {
+        this._presentCrosshairOnly();
+      }
+    });
+  }
+
+  private _ensureBaseCanvas(): CanvasRenderingContext2D | null {
+    const doc = this.canvas.ownerDocument || document;
+    if (!this.baseCanvas || this.baseCanvas.ownerDocument !== doc) {
+      this.baseCanvas = doc.createElement('canvas');
+      this.baseCtx = this.baseCanvas.getContext('2d');
+      this.baseDirty = true;
+    }
+    if (
+      this.baseCanvas.width !== this.canvas.width ||
+      this.baseCanvas.height !== this.canvas.height
+    ) {
+      this.baseCanvas.width = this.canvas.width;
+      this.baseCanvas.height = this.canvas.height;
+      this.baseDirty = true;
+    }
+    return this.baseCtx;
+  }
+
+  private _presentCrosshairOnly() {
+    if (!this.width || !this.height || !this.baseCanvas) return;
+    const ctx = this.ctx;
+    const dpr = this._getWin().devicePixelRatio || 1;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(this.baseCanvas, 0, 0);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (this.mouse.inside && this.candles.length) {
+      this._drawCrosshair(ctx, this._themeColors(), this.layout);
+    }
   }
 
   private _getWin(): Window {
@@ -171,8 +243,12 @@ export class WyckoffCanvasChart {
     if (!context) throw new Error('Canvas 2D context not available');
     this.canvas = canvas;
     this.ctx = context;
+    this.baseCanvas = null;
+    this.baseCtx = null;
+    this.baseDirty = true;
     this.isPanning = false;
     this.draft = null;
+    this.priceScaleDrag = null;
     this.mouse.inside = false;
     this._bindEvents();
     this.resize();
@@ -186,10 +262,14 @@ export class WyckoffCanvasChart {
   setData(candles: WyckoffCandle[], decimals = 2, resetView = true) {
     this.candles = candles || [];
     this.decimals = decimals;
+    this.lastHoverCandleIdx = null;
+    this.cachedVolumeProfile = null;
     this.recomputeIndicators();
     if (resetView) {
       this.viewCount = Math.min(Math.max(55, this.candles.length + 8), 140);
       this.viewStart = Math.max(0, this.candles.length - this.viewCount + this.rightPadBars);
+      this.manualPriceRange = null;
+      this.priceScaleDrag = null;
     } else {
       const maxStart = Math.max(0, this.candles.length - this.viewCount + this.rightPadBars);
       if (this.viewStart + this.viewCount < this.candles.length + 2) {
@@ -365,6 +445,12 @@ export class WyckoffCanvasChart {
     const pad = (maxP - minP) * 0.1;
     minP -= pad;
     maxP += pad;
+    this.lastAutoPriceRange = { min: minP, max: maxP };
+
+    if (this.manualPriceRange) {
+      minP = this.manualPriceRange.min;
+      maxP = this.manualPriceRange.max;
+    }
 
     this.layout = {
       axisW,
@@ -512,61 +598,73 @@ export class WyckoffCanvasChart {
     if (!this.width || !this.height) return;
     this._computeLayout();
     this.hitRegions = [];
-    const ctx = this.ctx;
+    const dpr = this._getWin().devicePixelRatio || 1;
+    const bCtx = this._ensureBaseCanvas();
+    const targetCtx = bCtx || this.ctx;
+    targetCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const C = this._themeColors();
     const L = this.layout;
 
-    ctx.fillStyle = C.bg;
-    ctx.fillRect(0, 0, this.width, this.height);
+    targetCtx.fillStyle = C.bg;
+    targetCtx.fillRect(0, 0, this.width, this.height);
 
     if (!this.candles.length) {
-      ctx.fillStyle = C.text;
-      ctx.font = '14px DM Sans, Inter, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('Cargando datos financieros...', this.width / 2, this.height / 2);
+      targetCtx.fillStyle = C.text;
+      targetCtx.font = '14px DM Sans, Inter, sans-serif';
+      targetCtx.textAlign = 'center';
+      targetCtx.fillText('Cargando datos financieros...', this.width / 2, this.height / 2);
+      this.baseDirty = false;
+      if (bCtx && this.baseCanvas) {
+        this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+        this.ctx.drawImage(this.baseCanvas, 0, 0);
+        this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
       return;
     }
 
-    this._drawGridAndAxes(ctx, C, L);
-    if (this.overlays.volumeProfile) this._drawVolumeProfile(ctx, C, L);
-    this._drawBackgroundDrawings(ctx, C, L);
-    if (this.tradeOverlay && this.tradeOverlay.active) this._drawTradeOverlay(ctx, L);
-    if (this.pnfTargets.length) this._drawPnFTargets(ctx, L);
-    this._drawCandles(ctx, C, L);
-    if (this.overlays.vwap) this._drawVWAP(ctx, C, L);
+    this._drawGridAndAxes(targetCtx, C, L);
+    if (this.overlays.volumeProfile) this._drawVolumeProfile(targetCtx, C, L);
+    this._drawBackgroundDrawings(targetCtx, C, L);
+    if (this.tradeOverlay && this.tradeOverlay.active) this._drawTradeOverlay(targetCtx, L);
+    if (this.pnfTargets.length) this._drawPnFTargets(targetCtx, L);
+    this._drawCandles(targetCtx, C, L);
+    if (this.overlays.vwap) this._drawVWAP(targetCtx, C, L);
 
     if (!this.overlays.cleanLevelsOnly) {
-      if (this.overlays.vsaSignals) this._drawVSASignals(ctx, L);
-      if (this.overlays.bogomazov) this._drawBogomazov(ctx, L);
-      if (this.overlays.sot) this._drawSOT(ctx, L);
+      if (this.overlays.vsaSignals) this._drawVSASignals(targetCtx, L);
+      if (this.overlays.bogomazov) this._drawBogomazov(targetCtx, L);
+      if (this.overlays.sot) this._drawSOT(targetCtx, L);
     }
 
-    this._drawForegroundDrawings(ctx, C, L);
-    if (this.draft) this._drawSingleDrawing(ctx, this.draft, L, true);
+    this._drawForegroundDrawings(targetCtx, C, L);
+    if (this.draft) this._drawSingleDrawing(targetCtx, this.draft, L, true);
     if (this.liveQuote && this.liveQuote.price > 0) {
-      this._drawLiveQuoteBidAsk(ctx, C, L);
+      this._drawLiveQuoteBidAsk(targetCtx, C, L);
     }
 
-    this._drawVolumePane(ctx, C, L);
-    if (this.overlays.weisWave) this._drawWeisWavePane(ctx, C, L);
+    this._drawVolumePane(targetCtx, C, L);
+    if (this.overlays.weisWave) this._drawWeisWavePane(targetCtx, C, L);
 
-    ctx.strokeStyle = C.paneSep;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(0, L.volTop);
-    ctx.lineTo(this.width, L.volTop);
+    targetCtx.strokeStyle = C.paneSep;
+    targetCtx.lineWidth = 1;
+    targetCtx.beginPath();
+    targetCtx.moveTo(0, L.volTop);
+    targetCtx.lineTo(this.width, L.volTop);
     if (this.overlays.weisWave) {
-      ctx.moveTo(0, L.weisTop);
-      ctx.lineTo(this.width, L.weisTop);
+      targetCtx.moveTo(0, L.weisTop);
+      targetCtx.lineTo(this.width, L.weisTop);
     }
-    ctx.moveTo(L.plotW, 0);
-    ctx.lineTo(L.plotW, this.height - L.timeH);
-    ctx.moveTo(0, this.height - L.timeH);
-    ctx.lineTo(this.width, this.height - L.timeH);
-    ctx.stroke();
+    targetCtx.moveTo(L.plotW, 0);
+    targetCtx.lineTo(L.plotW, this.height - L.timeH);
+    targetCtx.moveTo(0, this.height - L.timeH);
+    targetCtx.lineTo(this.width, this.height - L.timeH);
+    targetCtx.stroke();
 
-    if (this.mouse.inside) {
-      this._drawCrosshair(ctx, C, L);
+    this.baseDirty = false;
+    if (bCtx && this.baseCanvas) {
+      this._presentCrosshairOnly();
+    } else if (this.mouse.inside) {
+      this._drawCrosshair(this.ctx, C, L);
     }
   }
 
@@ -715,7 +813,15 @@ export class WyckoffCanvasChart {
     const activeRange = this.getLatestRange();
     const s = activeRange ? activeRange.startIdx : L.startIdx;
     const e = activeRange ? activeRange.endIdx : L.endIdx;
-    const vp = computeVolumeProfile(this.candles, s, e, 38);
+    const lastC = this.candles[e];
+    const vpKey = `${this.candles.length}:${s}:${e}:${lastC?.close ?? 0}:${lastC?.volume ?? 0}`;
+    let vp: ReturnType<typeof computeVolumeProfile>;
+    if (this.cachedVolumeProfile && this.cachedVolumeProfile.key === vpKey) {
+      vp = this.cachedVolumeProfile.vp;
+    } else {
+      vp = computeVolumeProfile(this.candles, s, e, 38);
+      this.cachedVolumeProfile = { key: vpKey, vp };
+    }
     if (!vp || !vp.maxBinVol) return;
 
     const maxBarW = Math.min(125, L.plotW * 0.19);
@@ -1515,9 +1621,32 @@ export class WyckoffCanvasChart {
       ctx.textBaseline = 'middle';
       ctx.fillText(tLabel, bx + badgeW / 2, this.height - L.timeH / 2);
 
-      this.callbacks.onHoverCandle?.(idx, c, this.analysis.signals[idx], this.weis.bars[idx]);
+      if (idx !== this.lastHoverCandleIdx) {
+        this.lastHoverCandleIdx = idx;
+        this.callbacks.onHoverCandle?.(idx, c, this.analysis.signals[idx], this.weis.bars[idx]);
+      }
     }
     ctx.restore();
+  }
+
+  private _getVisibleCandlePriceCenter(): number {
+    const startIdx = Math.max(0, Math.floor(this.viewStart));
+    const endIdx = Math.min(this.candles.length - 1, Math.ceil(this.viewStart + this.viewCount));
+    let vMin = Infinity;
+    let vMax = -Infinity;
+    for (let i = startIdx; i <= endIdx; i++) {
+      const c = this.candles[i];
+      if (!c) continue;
+      if (c.low < vMin) vMin = c.low;
+      if (c.high > vMax) vMax = c.high;
+    }
+    const center = computeVisiblePriceCenter(vMin, vMax);
+    if (center !== null) return center;
+    return (this.lastAutoPriceRange.min + this.lastAutoPriceRange.max) / 2;
+  }
+
+  private _isOnPriceAxis(x: number, y: number): boolean {
+    return x > this.layout.plotW && y >= this.layout.priceTop && y <= this.layout.priceH;
   }
 
   private _bindEvents() {
@@ -1542,15 +1671,24 @@ export class WyckoffCanvasChart {
       this.mouse.y = e.clientY - rect.top;
       this.mouse.inside = true;
 
+      if (this.priceScaleDrag) {
+        // Handled cleanly once per animation frame in onWinMouseMove
+        return;
+      }
+
       if (this.isPanning) {
         const dx = this.mouse.x - this.panOriginX;
         const barsDelta = (dx / this.layout.plotW) * this.viewCount;
         const maxStart = Math.max(0, this.candles.length - 10);
         this.viewStart = Math.max(-10, Math.min(maxStart, this.panStartView - barsDelta));
+        this.scheduleRender(false);
       } else if (this.draft) {
         this._updateDraft(this.mouse.x, this.mouse.y);
+        this.scheduleRender(false);
+      } else {
+        el.style.cursor = this._isOnPriceAxis(this.mouse.x, this.mouse.y) ? 'ns-resize' : '';
+        this.scheduleRender(true);
       }
-      this.render();
 
       if (this.isPanning || this.draft) {
         if (this.lastHoverHitId !== null) {
@@ -1560,14 +1698,16 @@ export class WyckoffCanvasChart {
       } else if (this.callbacks.onHoverElement) {
         const hit = this._hitTest(this.mouse.x, this.mouse.y);
         if (hit) {
-          this.lastHoverHitId = hit.id;
-          this.callbacks.onHoverElement({
-            id: hit.id,
-            kind: hit.kind,
-            rawTag: hit.rawTag,
-            clientX: e.clientX,
-            clientY: e.clientY,
-          });
+          if (hit.id !== this.lastHoverHitId) {
+            this.lastHoverHitId = hit.id;
+            this.callbacks.onHoverElement({
+              id: hit.id,
+              kind: hit.kind,
+              rawTag: hit.rawTag,
+              clientX: e.clientX,
+              clientY: e.clientY,
+            });
+          }
         } else if (this.lastHoverHitId !== null) {
           this.lastHoverHitId = null;
           this.callbacks.onHoverElement(null);
@@ -1577,14 +1717,23 @@ export class WyckoffCanvasChart {
     el.addEventListener('mousemove', onMouseMove);
     this.boundHandlers.push(() => el.removeEventListener('mousemove', onMouseMove));
 
+    const onWinMouseMove = (e: MouseEvent) => {
+      if (!this.priceScaleDrag) return;
+      this.manualPriceRange = scaleCenteredPriceRange(this.priceScaleDrag, e.clientY);
+      this.scheduleRender(false);
+    };
+    win.addEventListener('mousemove', onWinMouseMove);
+    this.boundHandlers.push(() => win.removeEventListener('mousemove', onWinMouseMove));
+
     const onMouseLeave = () => {
       this.mouse.inside = false;
       this.isPanning = false;
+      this.lastHoverCandleIdx = null;
       if (this.lastHoverHitId !== null) {
         this.lastHoverHitId = null;
         this.callbacks.onHoverElement?.(null);
       }
-      this.render();
+      this.scheduleRender(true);
     };
     el.addEventListener('mouseleave', onMouseLeave);
     this.boundHandlers.push(() => el.removeEventListener('mouseleave', onMouseLeave));
@@ -1594,6 +1743,24 @@ export class WyckoffCanvasChart {
       const rect = el.getBoundingClientRect();
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
+
+      if (this._isOnPriceAxis(x, y)) {
+        e.preventDefault();
+        this.priceScaleDrag = {
+          startY: e.clientY,
+          startSpan: Math.max(1e-6, this.layout.maxP - this.layout.minP),
+          centerPrice: this._getVisibleCandlePriceCenter(),
+          baseAutoSpan: Math.max(
+            1e-6,
+            this.lastAutoPriceRange.max - this.lastAutoPriceRange.min
+          ),
+        };
+        this.manualPriceRange = scaleCenteredPriceRange(this.priceScaleDrag, e.clientY);
+        el.style.cursor = 'ns-resize';
+        this.render();
+        return;
+      }
+
       if (x > this.layout.plotW || y > this.layout.priceH) return;
 
       const idx = Math.max(0, Math.min(this.candles.length - 1, this.xToIdx(x)));
@@ -1702,6 +1869,11 @@ export class WyckoffCanvasChart {
     this.boundHandlers.push(() => el.removeEventListener('mousedown', onMouseDown));
 
     const onMouseUp = () => {
+      if (this.priceScaleDrag) {
+        this.priceScaleDrag = null;
+        this.render();
+        return;
+      }
       if (this.isPanning) this.isPanning = false;
       if (this.draft) {
         const movedIdx =
@@ -1727,6 +1899,11 @@ export class WyckoffCanvasChart {
       const rect = el.getBoundingClientRect();
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
+      if (this._isOnPriceAxis(x, y)) {
+        this.manualPriceRange = null;
+        this.render();
+        return;
+      }
       const idx = this.xToIdx(x);
       const price = this.yToPrice(y);
       const tolP = (this.layout.maxP - this.layout.minP) * 0.04;
@@ -1764,6 +1941,11 @@ export class WyckoffCanvasChart {
 
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      // Zoom en eje de tiempo: mantener el eje de precio fijo sin recentrarlo
+      this.manualPriceRange = lockPriceRangeForTimeZoom(this.manualPriceRange, {
+        min: this.layout.minP,
+        max: this.layout.maxP,
+      });
       const rect = el.getBoundingClientRect();
       const x = e.clientX - rect.left;
       const frac = Math.max(0, Math.min(1, x / this.layout.plotW));
@@ -1776,7 +1958,7 @@ export class WyckoffCanvasChart {
       );
       this.viewCount = nextCount;
       this.viewStart = anchorIdx - frac * this.viewCount;
-      this.render();
+      this.scheduleRender(false);
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     this.boundHandlers.push(() => el.removeEventListener('wheel', onWheel));

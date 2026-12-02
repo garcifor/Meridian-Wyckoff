@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef } from 'react';
 import type {
   CandleInterval,
   ChartPeriod,
@@ -51,16 +51,26 @@ interface CandlestickSvgCanvasProps {
   price: number;
   previousClose: number;
   isPercentQuote: boolean;
-  hoverIdx: number | null;
-  hoverY?: number | null;
-  activeBar?: OHLCVBar;
   isDragging: boolean;
   onMouseDown: (e: React.MouseEvent<SVGSVGElement>) => void;
-  onMouseMove: (e: React.MouseEvent<SVGSVGElement>) => void;
-  onMouseLeave: () => void;
+  onHoverIdxChange?: (idx: number | null) => void;
+  onPriceAxisMouseDown?: (e: React.MouseEvent<SVGRectElement>) => void;
+  onPriceAxisDoubleClick?: () => void;
 }
 
-export const CandlestickSvgCanvas: React.FC<CandlestickSvgCanvasProps> = ({
+type ChartStaticPlotProps = Omit<
+  CandlestickSvgCanvasProps,
+  | 'isDragging'
+  | 'onMouseDown'
+  | 'onHoverIdxChange'
+  | 'onPriceAxisMouseDown'
+  | 'onPriceAxisDoubleClick'
+> & {
+  plotWidth: number;
+  totalHeight: number;
+};
+
+const CandlestickStaticPlot = React.memo<ChartStaticPlotProps>(({
   width,
   padLeft,
   padRight,
@@ -101,16 +111,9 @@ export const CandlestickSvgCanvas: React.FC<CandlestickSvgCanvasProps> = ({
   price,
   previousClose,
   isPercentQuote,
-  hoverIdx,
-  hoverY = null,
-  activeBar,
-  isDragging,
-  onMouseDown,
-  onMouseMove,
-  onMouseLeave,
+  plotWidth,
+  totalHeight,
 }) => {
-  const plotWidth = Math.max(180, width - padLeft - padRight);
-  const totalHeight = mainHeight + rsiHeight + stochHeight + macdHeight + axisHeight;
 
   const n = Math.max(1, visibleBars.length);
   const stepX = plotWidth / n;
@@ -217,16 +220,80 @@ export const CandlestickSvgCanvas: React.FC<CandlestickSvgCanvasProps> = ({
     });
   }, [showSupportResistance, allSrLevels, priceExtent, mainHeight]);
 
+  // Batch all candles + volume bars into 6 single SVG <path> strings instead of ~2,000 DOM nodes
+  const batchedSeries = useMemo(() => {
+    const upWicks: string[] = [];
+    const downWicks: string[] = [];
+    const upBodies: string[] = [];
+    const downBodies: string[] = [];
+    const upVol: string[] = [];
+    const downVol: string[] = [];
+
+    const volW = Math.max(1.2, stepX * 0.62);
+    const halfVolW = volW / 2;
+    const bodyW = Math.max(1.5, Math.min(10, stepX * 0.64));
+    const halfBodyW = bodyW / 2;
+    const invPriceSpan = 1 / Math.max(1e-8, priceExtent.max - priceExtent.min);
+    const plotScaleY = mainHeight - 54;
+    const maxYBound = mainHeight + 4;
+    const minYBound = -4;
+
+    for (let i = 0; i < visibleBars.length; i++) {
+      const bar = visibleBars[i];
+      const cx = padLeft + stepX * i + stepX / 2;
+      const isUp = bar.close >= bar.open;
+
+      // Volume bar
+      const vh = (bar.volume / maxVol) * 34;
+      if (vh > 0.2) {
+        const vx = (cx - halfVolW).toFixed(1);
+        const vy = (mainHeight - 6 - vh).toFixed(1);
+        const cmd = `M${vx},${vy}h${volW.toFixed(1)}v${vh.toFixed(1)}h-${volW.toFixed(1)}Z`;
+        if (isUp) upVol.push(cmd);
+        else downVol.push(cmd);
+      }
+
+      if (chartType === 'candles') {
+        const yOpen = 14 + plotScaleY * (1 - (bar.open - priceExtent.min) * invPriceSpan);
+        const yClose = 14 + plotScaleY * (1 - (bar.close - priceExtent.min) * invPriceSpan);
+        const yHigh = 14 + plotScaleY * (1 - (bar.high - priceExtent.min) * invPriceSpan);
+        const yLow = 14 + plotScaleY * (1 - (bar.low - priceExtent.min) * invPriceSpan);
+
+        // Skip candles completely off-screen vertically
+        if (yLow < minYBound || yHigh > maxYBound) continue;
+
+        const cHigh = Math.max(minYBound, Math.min(maxYBound, yHigh));
+        const cLow = Math.max(minYBound, Math.min(maxYBound, yLow));
+        const wickCmd = `M${cx.toFixed(1)},${cHigh.toFixed(1)}V${cLow.toFixed(1)}`;
+        if (isUp) upWicks.push(wickCmd);
+        else downWicks.push(wickCmd);
+
+        const rawTop = Math.min(yOpen, yClose);
+        const rawBot = Math.max(rawTop + 1.5, Math.max(yOpen, yClose));
+        if (rawBot >= minYBound && rawTop <= maxYBound) {
+          const bTop = Math.max(minYBound, rawTop);
+          const bBot = Math.min(maxYBound, rawBot);
+          const bH = Math.max(1.2, bBot - bTop);
+          const bx = (cx - halfBodyW).toFixed(1);
+          const bodyCmd = `M${bx},${bTop.toFixed(1)}h${bodyW.toFixed(1)}v${bH.toFixed(1)}h-${bodyW.toFixed(1)}Z`;
+          if (isUp) upBodies.push(bodyCmd);
+          else downBodies.push(bodyCmd);
+        }
+      }
+    }
+
+    return {
+      upWicks: upWicks.join(''),
+      downWicks: downWicks.join(''),
+      upBodies: upBodies.join(''),
+      downBodies: downBodies.join(''),
+      upVol: upVol.join(''),
+      downVol: downVol.join(''),
+    };
+  }, [visibleBars, stepX, padLeft, priceExtent.min, priceExtent.max, mainHeight, maxVol, chartType]);
+
   return (
-    <svg
-      data-testid="technical-chart-svg"
-      width={width}
-      height={totalHeight}
-      onMouseDown={onMouseDown}
-      onMouseMove={onMouseMove}
-      onMouseLeave={onMouseLeave}
-      className="block"
-    >
+    <>
       {/* Price horizontal grid & right axis */}
       {yTicks.map((tick, idx) => (
         <g key={idx}>
@@ -395,23 +462,9 @@ export const CandlestickSvgCanvas: React.FC<CandlestickSvgCanvasProps> = ({
           <path key={`bbl-${i}`} d={d} fill="none" stroke="#38BDF8" strokeWidth="1" strokeOpacity="0.55" />
         ))}
 
-      {/* Volume histogram at bottom of main chart */}
-      {visibleBars.map((bar, i) => {
-        const barW = Math.max(1.2, stepX * 0.62);
-        const h = (bar.volume / maxVol) * 34;
-        const isUp = bar.close >= bar.open;
-        return (
-          <rect
-            key={`vol-${bar.time}-${i}`}
-            x={xAt(i) - barW / 2}
-            y={mainHeight - 6 - h}
-            width={barW}
-            height={h}
-            fill={isUp ? '#10B981' : '#EF4444'}
-            fillOpacity="0.24"
-          />
-        );
-      })}
+      {/* Volume histogram at bottom of main chart (batched into 2 paths) */}
+      {batchedSeries.upVol && <path d={batchedSeries.upVol} fill="#10B981" fillOpacity="0.24" />}
+      {batchedSeries.downVol && <path d={batchedSeries.downVol} fill="#EF4444" fillOpacity="0.24" />}
 
       {/* Support & Resistance Lines */}
       {positionedSrLevels.map(({ lvl, y, labelY }) => {
@@ -461,33 +514,18 @@ export const CandlestickSvgCanvas: React.FC<CandlestickSvgCanvasProps> = ({
         );
       })}
 
-      {/* Candles or Area */}
+      {/* Candles or Area (batched into 4 paths for 60+ fps zoom/pan) */}
       {chartType === 'candles' ? (
-        visibleBars.map((bar, i) => {
-          const cx = xAt(i);
-          const isUp = bar.close >= bar.open;
-          const color = isUp ? '#10B981' : '#EF4444';
-          const yOpen = yPrice(bar.open);
-          const yClose = yPrice(bar.close);
-          const yHigh = yPrice(bar.high);
-          const yLow = yPrice(bar.low);
-          const bodyTop = Math.min(yOpen, yClose);
-          const bodyH = Math.max(1.5, Math.abs(yClose - yOpen));
-          const bodyW = Math.max(1.5, Math.min(10, stepX * 0.64));
-          return (
-            <g key={`${bar.time}-${i}`}>
-              <line x1={cx} x2={cx} y1={yHigh} y2={yLow} stroke={color} strokeWidth="1" />
-              <rect
-                x={cx - bodyW / 2}
-                y={bodyTop}
-                width={bodyW}
-                height={bodyH}
-                fill={color}
-                rx="0.5"
-              />
-            </g>
-          );
-        })
+        <>
+          {batchedSeries.upWicks && (
+            <path d={batchedSeries.upWicks} fill="none" stroke="#10B981" strokeWidth="1" />
+          )}
+          {batchedSeries.downWicks && (
+            <path d={batchedSeries.downWicks} fill="none" stroke="#EF4444" strokeWidth="1" />
+          )}
+          {batchedSeries.upBodies && <path d={batchedSeries.upBodies} fill="#10B981" />}
+          {batchedSeries.downBodies && <path d={batchedSeries.downBodies} fill="#EF4444" />}
+        </>
       ) : (
         <>
           <path d={areaPath} fill="#3B82F6" fillOpacity="0.14" />
@@ -508,6 +546,15 @@ export const CandlestickSvgCanvas: React.FC<CandlestickSvgCanvasProps> = ({
         buildPolyline(visEma200, yPrice).map((d, i) => (
           <path key={`ema200-${i}`} d={d} fill="none" stroke="#A78BFA" strokeWidth="1.25" />
         ))}
+
+      {/* Opaque backdrop below price pane masks any zoomed-in lines/candles cleanly with zero clipPath cost */}
+      <rect
+        x={0}
+        y={mainHeight}
+        width={width}
+        height={Math.max(0, totalHeight - mainHeight)}
+        fill="#111827"
+      />
 
       {/* RSI Sub-chart */}
       {showRsi && (
@@ -712,116 +759,362 @@ export const CandlestickSvgCanvas: React.FC<CandlestickSvgCanvasProps> = ({
           </text>
         </g>
       )}
+    </>
+  );
+});
 
-      {/* Crosshair with Price & Time Axis Badges */}
-      {hoverIdx !== null && activeBar && !isDragging && (() => {
-        const cx = xAt(hoverIdx);
-        const plotTopY = 14;
-        const plotBottomY = mainHeight - 40;
-        const isInPricePlot =
-          hoverY !== null && hoverY >= plotTopY && hoverY <= plotBottomY;
-        const cy = isInPricePlot ? hoverY! : yPrice(activeBar.close);
-        const clampedCy = Math.max(plotTopY, Math.min(plotBottomY, cy));
-        const priceAtCrosshair = isInPricePlot
-          ? priceExtent.min +
-            (1 - (clampedCy - plotTopY) / Math.max(1, plotBottomY - plotTopY)) *
-              (priceExtent.max - priceExtent.min)
-          : activeBar.close;
+function formatCrosshairTimeLabel(
+  timeStr: string,
+  candleInterval: CandleInterval,
+  chartPeriod: ChartPeriod,
+  visibleBarsCount: number
+): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}:\d{2}(?::\d{2})?))?/.exec(timeStr.trim());
+  if (m) {
+    const [, yyyy, mm, dd, hhmm] = m;
+    if (hhmm) return `${dd}/${mm} ${hhmm}`;
+    return `${dd}/${mm}/${yyyy}`;
+  }
+  if (isSecondLevelInterval(candleInterval)) {
+    const sm = /(\d{2}:\d{2}:\d{2})$/.exec(timeStr);
+    return sm ? sm[1] : timeStr.slice(-8);
+  }
+  if (isSubDailyInterval(candleInterval)) {
+    return chartPeriod === '1D' ? timeStr.slice(11, 16) : timeStr.slice(5, 16);
+  }
+  if (candleInterval === '1y') return timeStr.slice(0, 4);
+  if (candleInterval === '1mo' || candleInterval === '3mo') return timeStr.slice(0, 7);
+  if (visibleBarsCount > 320) return timeStr.slice(0, 7);
+  return timeStr.slice(2);
+}
 
-        const priceText = `${formatNumber(
-          priceAtCrosshair,
-          Math.abs(priceAtCrosshair) < 5 ? 4 : 2
-        )}${isPercentQuote ? '%' : ''}`;
+export const CandlestickSvgCanvas: React.FC<CandlestickSvgCanvasProps> = React.memo((props) => {
+  const {
+    width,
+    padLeft,
+    padRight,
+    mainHeight,
+    rsiHeight,
+    stochHeight,
+    macdHeight,
+    axisHeight,
+    chartPeriod,
+    candleInterval,
+    visibleBars,
+    priceExtent,
+    isPercentQuote,
+    isDragging,
+    onMouseDown,
+    onHoverIdxChange,
+    onPriceAxisMouseDown,
+    onPriceAxisDoubleClick,
+  } = props;
 
-        const formatCrosshairDate = (t: string): string => {
-          const m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}:\d{2}(?::\d{2})?))?/.exec(t.trim());
-          if (!m) return formatAxisLabel(t);
-          const [, yyyy, mm, dd, hhmm] = m;
-          if (hhmm) return `${dd}/${mm} ${hhmm}`;
-          return `${dd}/${mm}/${yyyy}`;
-        };
-        const timeText = formatCrosshairDate(activeBar.time);
+  const plotWidth = Math.max(180, width - padLeft - padRight);
+  const totalHeight = mainHeight + rsiHeight + stochHeight + macdHeight + axisHeight;
+
+  // Separate GPU-composited HTML overlay refs (translate3d => 0 SVG repaints & 0 React renders on mousemove)
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+  const vLineRef = useRef<HTMLDivElement | null>(null);
+  const hLineRef = useRef<HTMLDivElement | null>(null);
+  const priceBadgeRef = useRef<HTMLDivElement | null>(null);
+  const timeBadgeRef = useRef<HTMLDivElement | null>(null);
+  const lastReportedIdxRef = useRef<number | null>(null);
+  const hoverRafRef = useRef<number | null>(null);
+  const pendingIdxRef = useRef<number | null>(null);
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
+
+  const hideCrosshairDom = useCallback(() => {
+    lastPointerRef.current = null;
+    if (overlayRef.current) {
+      overlayRef.current.style.opacity = '0';
+    }
+  }, []);
+
+  const updateCrosshairDomAt = useCallback(
+    (mouseX: number, mouseY: number): number | null => {
+      if (isDragging || visibleBars.length === 0) {
+        if (overlayRef.current) overlayRef.current.style.opacity = '0';
+        return null;
+      }
+
+      const relX = mouseX - padLeft;
+      if (relX < 0 || relX > plotWidth || mouseY < 0 || mouseY > totalHeight - axisHeight) {
+        if (overlayRef.current) overlayRef.current.style.opacity = '0';
+        return null;
+      }
+
+      const stepX = plotWidth / Math.max(1, visibleBars.length);
+      const idx = Math.min(visibleBars.length - 1, Math.max(0, Math.floor(relX / stepX)));
+      const bar = visibleBars[idx];
+      if (!bar) {
+        if (overlayRef.current) overlayRef.current.style.opacity = '0';
+        return null;
+      }
+
+      const cx = Math.max(padLeft, Math.min(width - padRight, mouseX));
+      const inPricePane = mouseY >= 4 && mouseY <= mainHeight - 4;
+      const clampedCy = Math.max(10, Math.min(mainHeight - 10, mouseY));
+
+      if (overlayRef.current) {
+        overlayRef.current.style.opacity = '1';
+      }
+      if (vLineRef.current) {
+        vLineRef.current.style.transform = `translate3d(${cx.toFixed(1)}px, 0, 0)`;
+      }
+      if (hLineRef.current) {
+        if (inPricePane) {
+          hLineRef.current.style.opacity = '1';
+          hLineRef.current.style.transform = `translate3d(0, ${clampedCy.toFixed(1)}px, 0)`;
+        } else {
+          hLineRef.current.style.opacity = '0';
+        }
+      }
+      if (priceBadgeRef.current) {
+        if (inPricePane) {
+          const plotTopY = 14;
+          const plotSpanY = Math.max(1, mainHeight - 54);
+          const priceAtY =
+            priceExtent.min +
+            (1 - (clampedCy - plotTopY) / plotSpanY) * (priceExtent.max - priceExtent.min);
+          const priceText = `${formatNumber(
+            priceAtY,
+            Math.abs(priceAtY) < 5 ? 4 : 2
+          )}${isPercentQuote ? '%' : ''}`;
+          priceBadgeRef.current.style.opacity = '1';
+          priceBadgeRef.current.style.transform = `translate3d(0, ${(clampedCy - 9).toFixed(1)}px, 0)`;
+          if (priceBadgeRef.current.textContent !== priceText) {
+            priceBadgeRef.current.textContent = priceText;
+          }
+        } else {
+          priceBadgeRef.current.style.opacity = '0';
+        }
+      }
+
+      if (timeBadgeRef.current) {
+        const timeText = formatCrosshairTimeLabel(
+          bar.time,
+          candleInterval,
+          chartPeriod,
+          visibleBars.length
+        );
         const timeBadgeW = Math.max(66, timeText.length * 6.4 + 14);
         const timeBadgeX = Math.max(
           padLeft,
           Math.min(width - padRight - timeBadgeW, cx - timeBadgeW / 2)
         );
-        const timeBadgeY = totalHeight - axisHeight + 3;
+        timeBadgeRef.current.style.width = `${timeBadgeW.toFixed(0)}px`;
+        timeBadgeRef.current.style.transform = `translate3d(${timeBadgeX.toFixed(1)}px, 0, 0)`;
+        if (timeBadgeRef.current.textContent !== timeText) {
+          timeBadgeRef.current.textContent = timeText;
+        }
+      }
 
-        return (
-          <g pointerEvents="none" data-testid="chart-crosshair">
-            {/* Vertical crosshair line */}
-            <line
-              x1={cx}
-              x2={cx}
-              y1={8}
-              y2={totalHeight - axisHeight}
-              stroke="#64748B"
-              strokeWidth="1"
-              strokeDasharray="3 3"
-            />
-            {/* Horizontal crosshair line */}
-            <line
-              x1={padLeft}
-              x2={width - padRight}
-              y1={clampedCy}
-              y2={clampedCy}
-              stroke="#64748B"
-              strokeWidth="1"
-              strokeDasharray="3 3"
-            />
-
-            {/* Right Price Axis Badge */}
-            <g data-testid="crosshair-price-badge">
-              <rect
-                x={width - padRight + 2}
-                y={clampedCy - 9}
-                width={padRight - 4}
-                height={18}
-                rx={3}
-                fill="#1E293B"
-                stroke="#60A5FA"
-                strokeWidth="1"
-              />
-              <text
-                x={width - padRight + 6}
-                y={clampedCy + 3.5}
-                fill="#F8FAFC"
-                fontSize="10"
-                fontWeight="700"
-                fontFamily="JetBrains Mono, monospace"
-              >
-                {priceText}
-              </text>
-            </g>
-
-            {/* Bottom Time Axis Badge */}
-            <g data-testid="crosshair-time-badge">
-              <rect
-                x={timeBadgeX}
-                y={timeBadgeY}
-                width={timeBadgeW}
-                height={18}
-                rx={3}
-                fill="#1E293B"
-                stroke="#60A5FA"
-                strokeWidth="1"
-              />
-              <text
-                x={timeBadgeX + timeBadgeW / 2}
-                y={timeBadgeY + 12.5}
-                textAnchor="middle"
-                fill="#F8FAFC"
-                fontSize="10"
-                fontWeight="700"
-                fontFamily="JetBrains Mono, monospace"
-              >
-                {timeText}
-              </text>
-            </g>
-          </g>
-        );
-      })()}
-    </svg>
+      return idx;
+    },
+    [
+      axisHeight,
+      candleInterval,
+      chartPeriod,
+      isDragging,
+      isPercentQuote,
+      mainHeight,
+      padLeft,
+      padRight,
+      plotWidth,
+      priceExtent.max,
+      priceExtent.min,
+      totalHeight,
+      visibleBars,
+      width,
+    ]
   );
-};
+
+  // Initialize hidden once on mount without letting React overwrite opacity on re-renders
+  useEffect(() => {
+    if (overlayRef.current && !lastPointerRef.current) {
+      overlayRef.current.style.opacity = '0';
+    }
+  }, []);
+
+  // Re-sync crosshair labels if priceExtent or visibleBars updates while pointer is inside
+  useEffect(() => {
+    if (isDragging) {
+      hideCrosshairDom();
+      return;
+    }
+    if (lastPointerRef.current) {
+      updateCrosshairDomAt(lastPointerRef.current.x, lastPointerRef.current.y);
+    }
+  }, [isDragging, hideCrosshairDom, updateCrosshairDomAt]);
+
+  useEffect(() => {
+    return () => {
+      if (hoverRafRef.current !== null) {
+        cancelAnimationFrame(hoverRafRef.current);
+      }
+    };
+  }, []);
+
+  const scheduleReportHoverIdx = useCallback(
+    (idx: number | null) => {
+      if (!onHoverIdxChange || idx === lastReportedIdxRef.current) return;
+      pendingIdxRef.current = idx;
+      if (hoverRafRef.current !== null) return;
+      hoverRafRef.current = requestAnimationFrame(() => {
+        hoverRafRef.current = null;
+        if (pendingIdxRef.current !== lastReportedIdxRef.current) {
+          lastReportedIdxRef.current = pendingIdxRef.current;
+          onHoverIdxChange(pendingIdxRef.current);
+        }
+      });
+    },
+    [onHoverIdxChange]
+  );
+
+  const handleSvgMouseMove = useCallback(
+    (e: React.MouseEvent<SVGSVGElement>) => {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const mouseX = e.clientX - rect.left;
+      const mouseY = e.clientY - rect.top;
+      lastPointerRef.current = { x: mouseX, y: mouseY };
+      const idx = updateCrosshairDomAt(mouseX, mouseY);
+      scheduleReportHoverIdx(idx);
+    },
+    [scheduleReportHoverIdx, updateCrosshairDomAt]
+  );
+
+  const handleSvgMouseLeave = useCallback(() => {
+    hideCrosshairDom();
+    scheduleReportHoverIdx(null);
+  }, [hideCrosshairDom, scheduleReportHoverIdx]);
+
+  return (
+    <div className="relative" style={{ width, height: totalHeight }}>
+      <svg
+        data-testid="technical-chart-svg"
+        width={width}
+        height={totalHeight}
+        onMouseDown={onMouseDown}
+        onMouseMove={handleSvgMouseMove}
+        onMouseLeave={handleSvgMouseLeave}
+        className="block overflow-hidden"
+      >
+        <CandlestickStaticPlot
+          width={props.width}
+          padLeft={props.padLeft}
+          padRight={props.padRight}
+          mainHeight={props.mainHeight}
+          rsiHeight={props.rsiHeight}
+          stochHeight={props.stochHeight}
+          macdHeight={props.macdHeight}
+          axisHeight={props.axisHeight}
+          chartType={props.chartType}
+          chartPeriod={props.chartPeriod}
+          candleInterval={props.candleInterval}
+          visibleBars={props.visibleBars}
+          visSma20={props.visSma20}
+          visSma50={props.visSma50}
+          visEma200={props.visEma200}
+          visBbUpper={props.visBbUpper}
+          visBbLower={props.visBbLower}
+          visRsi={props.visRsi}
+          visStochK={props.visStochK}
+          visStochD={props.visStochD}
+          visMacd={props.visMacd}
+          visSignal={props.visSignal}
+          visHist={props.visHist}
+          showSma20={props.showSma20}
+          showSma50={props.showSma50}
+          showEma200={props.showEma200}
+          showBollinger={props.showBollinger}
+          showRsi={props.showRsi}
+          showStochastic={props.showStochastic}
+          showMacd={props.showMacd}
+          showSupportResistance={props.showSupportResistance}
+          allSrLevels={props.allSrLevels}
+          showWyckoff={props.showWyckoff}
+          wyckoffAnalysis={props.wyckoffAnalysis}
+          priceExtent={props.priceExtent}
+          maxVol={props.maxVol}
+          macdExtent={props.macdExtent}
+          price={props.price}
+          previousClose={props.previousClose}
+          isPercentQuote={props.isPercentQuote}
+          plotWidth={plotWidth}
+          totalHeight={totalHeight}
+        />
+
+        {/* Interactive Right Price Scale Hit Zone (Left-click drag to scale & center; double-click to auto-fit) */}
+        <rect
+          data-testid="price-axis-scale-zone"
+          x={width - padRight}
+          y={0}
+          width={padRight}
+          height={mainHeight}
+          fill="transparent"
+          style={{ cursor: 'ns-resize' }}
+          onMouseDown={(e) => {
+            e.stopPropagation();
+            onPriceAxisMouseDown?.(e);
+          }}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            onPriceAxisDoubleClick?.();
+          }}
+        >
+          <title>
+            Arrastra arriba o abajo con clic izquierdo para escalar y centrar el precio (doble clic para autoajustar)
+          </title>
+        </rect>
+      </svg>
+
+      {/* GPU-Composited Zero-Lag Crosshair Overlay (never touches or repaints the SVG) */}
+      <div
+        ref={overlayRef}
+        data-testid="chart-crosshair"
+        className="pointer-events-none absolute inset-0 overflow-hidden"
+      >
+        <div
+          ref={vLineRef}
+          className="absolute left-0 border-l border-dashed border-slate-500/80"
+          style={{
+            top: 4,
+            height: Math.max(0, totalHeight - axisHeight - 4),
+            willChange: 'transform',
+          }}
+        />
+        <div
+          ref={hLineRef}
+          className="absolute top-0 border-t border-dashed border-slate-500/80"
+          style={{
+            left: padLeft,
+            width: plotWidth,
+            willChange: 'transform',
+          }}
+        />
+        <div
+          ref={priceBadgeRef}
+          data-testid="crosshair-price-badge"
+          className="absolute top-0 flex items-center px-1.5 rounded-[3px] bg-[#1E293B] border border-blue-400 text-[10px] font-bold font-mono text-slate-50 leading-none"
+          style={{
+            left: width - padRight + 2,
+            width: padRight - 4,
+            height: 18,
+            willChange: 'transform',
+          }}
+        />
+        <div
+          ref={timeBadgeRef}
+          data-testid="crosshair-time-badge"
+          className="absolute left-0 flex items-center justify-center rounded-[3px] bg-[#1E293B] border border-blue-400 text-[10px] font-bold font-mono text-slate-50 leading-none whitespace-nowrap"
+          style={{
+            top: totalHeight - axisHeight + 3,
+            height: 18,
+            willChange: 'transform',
+          }}
+        />
+      </div>
+    </div>
+  );
+});

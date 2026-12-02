@@ -252,7 +252,7 @@ const FooterLiveClock: React.FC = () => {
   return <span className="tabular-nums">{clock}</span>;
 };
 
-export const RechartsPriceHistoryCard: React.FC<RechartsPriceHistoryCardProps> = ({
+export const RechartsPriceHistoryCard: React.FC<RechartsPriceHistoryCardProps> = React.memo(({
   asset,
   summary,
   realtimeTicks,
@@ -329,12 +329,14 @@ export const RechartsPriceHistoryCard: React.FC<RechartsPriceHistoryCardProps> =
   const isPeriodPositive = periodReturn >= 0;
   const strokeColor = isPeriodPositive ? '#10B981' : '#F43F5E';
 
-  const visibleSliceForVol = fullHistory.slice(safeHistVp.start, safeHistVp.end);
-  const maxVolume = useMemo(
-    () =>
-      visibleSliceForVol.reduce((acc, item) => (item.volume > acc ? item.volume : acc), 1),
-    [visibleSliceForVol]
-  );
+  const maxVolume = useMemo(() => {
+    let maxV = 1;
+    for (let i = safeHistVp.start; i < safeHistVp.end; i++) {
+      const v = fullHistory[i]?.volume ?? 0;
+      if (v > maxV) maxV = v;
+    }
+    return maxV;
+  }, [fullHistory, safeHistVp.start, safeHistVp.end]);
 
   // Intraday / Real-time dataset: prefer real Yahoo intraday bars when available
   const hasRealIntraday = Boolean(asset.intradayHistory && asset.intradayHistory.length > 2);
@@ -698,13 +700,14 @@ export const RechartsPriceHistoryCard: React.FC<RechartsPriceHistoryCardProps> =
                       typeof e.startIndex === 'number' &&
                       typeof e.endIndex === 'number'
                     ) {
-                      setHistVp(
-                        clampViewport(
-                          e.startIndex,
-                          e.endIndex + 1,
-                          fullHistory.length,
-                          12
-                        )
+                      const next = clampViewport(
+                        e.startIndex,
+                        e.endIndex + 1,
+                        fullHistory.length,
+                        12
+                      );
+                      setHistVp((prev) =>
+                        prev.start === next.start && prev.end === next.end ? prev : next
                       );
                     }
                   }}
@@ -968,13 +971,14 @@ export const RechartsPriceHistoryCard: React.FC<RechartsPriceHistoryCardProps> =
                         typeof e.startIndex === 'number' &&
                         typeof e.endIndex === 'number'
                       ) {
-                        setRtVp(
-                          clampViewport(
-                            e.startIndex,
-                            e.endIndex + 1,
-                            realIntradayPoints.length,
-                            8
-                          )
+                        const next = clampViewport(
+                          e.startIndex,
+                          e.endIndex + 1,
+                          realIntradayPoints.length,
+                          8
+                        );
+                        setRtVp((prev) =>
+                          prev.start === next.start && prev.end === next.end ? prev : next
                         );
                       }
                     }}
@@ -1050,13 +1054,14 @@ export const RechartsPriceHistoryCard: React.FC<RechartsPriceHistoryCardProps> =
                         typeof e.startIndex === 'number' &&
                         typeof e.endIndex === 'number'
                       ) {
-                        setRtVp(
-                          clampViewport(
-                            e.startIndex,
-                            e.endIndex + 1,
-                            realtimeTicks.length,
-                            8
-                          )
+                        const next = clampViewport(
+                          e.startIndex,
+                          e.endIndex + 1,
+                          realtimeTicks.length,
+                          8
+                        );
+                        setRtVp((prev) =>
+                          prev.start === next.start && prev.end === next.end ? prev : next
                         );
                       }
                     }}
@@ -1096,4 +1101,4 @@ export const RechartsPriceHistoryCard: React.FC<RechartsPriceHistoryCardProps> =
       </section>
     </div>
   );
-};
+});

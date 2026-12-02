@@ -14,7 +14,7 @@ interface WatchlistSidebarProps {
   onOpenFavoritesWindow: () => void;
 }
 
-export const WatchlistSidebar: React.FC<WatchlistSidebarProps> = ({
+export const WatchlistSidebar: React.FC<WatchlistSidebarProps> = React.memo(({
   assets,
   favorites,
   alerts,
@@ -270,4 +270,4 @@ export const WatchlistSidebar: React.FC<WatchlistSidebarProps> = ({
       </div>
     </aside>
   );
-};
+});

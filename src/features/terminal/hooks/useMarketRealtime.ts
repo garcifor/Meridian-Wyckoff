@@ -247,7 +247,8 @@ export function useMarketRealtime({
           }
 
           setQuoteOverrides((prev) => {
-            const prevHist = prev[upper]?.history;
+            const existing = prev[upper];
+            const prevHist = existing?.history;
             const resolvedHistory =
               incomingHistory && incomingHistory.length >= 2
                 ? incomingHistory
@@ -257,9 +258,48 @@ export function useMarketRealtime({
             const resolvedIntra =
               incomingIntraday && incomingIntraday.length > 2
                 ? incomingIntraday
-                : prev[upper]?.intradayHistory && prev[upper]!.intradayHistory!.length > 2
-                ? prev[upper]!.intradayHistory
+                : existing?.intradayHistory && existing.intradayHistory.length > 2
+                ? existing.intradayHistory
                 : incomingIntraday ?? [];
+
+            const nextDayHigh = Math.max(data.dayHigh ?? livePrice, livePrice);
+            const nextDayLow = Math.min(
+              data.dayLow && data.dayLow > 0 ? data.dayLow : livePrice,
+              livePrice
+            );
+
+            const sameLastBar = (a?: OHLCVBar[], b?: OHLCVBar[]) => {
+              if (a === b) return true;
+              if (!a && !b) return true;
+              if (!a || !b || a.length !== b.length) return false;
+              if (a.length === 0) return true;
+              const la = a[a.length - 1];
+              const lb = b[b.length - 1];
+              return (
+                la.time === lb.time &&
+                la.close === lb.close &&
+                la.high === lb.high &&
+                la.low === lb.low &&
+                la.volume === lb.volume
+              );
+            };
+
+            if (
+              !fresh &&
+              existing &&
+              existing.dataSource === 'live' &&
+              existing.price === livePrice &&
+              existing.previousClose === livePrevClose &&
+              existing.change === resolvedChange &&
+              existing.changePercent === resolvedChangePct &&
+              existing.dayHigh === nextDayHigh &&
+              existing.dayLow === nextDayLow &&
+              existing.volume === data.volume &&
+              sameLastBar(existing.history, resolvedHistory) &&
+              sameLastBar(existing.intradayHistory, resolvedIntra)
+            ) {
+              return prev;
+            }
 
             return {
               ...prev,
@@ -268,8 +308,8 @@ export function useMarketRealtime({
                 previousClose: livePrevClose,
                 change: resolvedChange,
                 changePercent: resolvedChangePct,
-                dayHigh: Math.max(data.dayHigh ?? livePrice, livePrice),
-                dayLow: Math.min(data.dayLow && data.dayLow > 0 ? data.dayLow : livePrice, livePrice),
+                dayHigh: nextDayHigh,
+                dayLow: nextDayLow,
                 week52High: data.week52High,
                 week52Low: data.week52Low,
                 volume: data.volume,
@@ -278,8 +318,8 @@ export function useMarketRealtime({
                 exchangeTimezone: data.exchangeTimezone,
                 marketTime: data.marketTime,
                 lastUpdatedAt: data.fetchedAt ?? new Date().toISOString(),
-                currency: data.currency || prev[upper]?.currency,
-                exchange: data.exchange || prev[upper]?.exchange,
+                currency: data.currency || existing?.currency,
+                exchange: data.exchange || existing?.exchange,
                 ...(data.quoteUnit ? { quoteUnit: data.quoteUnit } : {}),
                 ...(data.fundamentals
                   ? { fundamentals: data.fundamentals as FundamentalMetrics }
@@ -316,9 +356,24 @@ export function useMarketRealtime({
         if (!payload?.quotes) return false;
         const syncIso = new Date().toISOString();
         setQuoteOverrides((prev) => {
+          let changed = false;
           const next = { ...prev };
           for (const [ticker, q] of Object.entries(payload.quotes!)) {
             const existing = next[ticker];
+            if (
+              !fresh &&
+              existing &&
+              existing.dataSource === 'live' &&
+              existing.price === q.price &&
+              existing.change === q.change &&
+              existing.changePercent === q.changePercent &&
+              existing.dayHigh === q.dayHigh &&
+              existing.dayLow === q.dayLow &&
+              existing.volume === q.volume
+            ) {
+              continue;
+            }
+            changed = true;
             const { fundamentals: qFund, ...restQuote } = q;
             next[ticker] = {
               ...(existing || {}),
@@ -332,7 +387,7 @@ export function useMarketRealtime({
               dataSource: 'live',
             };
           }
-          return next;
+          return changed ? next : prev;
         });
         return true;
       } catch {
@@ -419,10 +474,28 @@ export function useMarketRealtime({
         if (!resp.ok) return;
         const data = (await resp.json()) as Partial<MarketCandlesResponse>;
         if (data.bars && data.bars.length > 0) {
-          setCandlesByKey((prev) => ({
-            ...prev,
-            [cacheKey]: data.bars!,
-          }));
+          const incoming = data.bars;
+          setCandlesByKey((prev) => {
+            const existing = prev[cacheKey];
+            if (existing && existing.length === incoming.length) {
+              const a = existing[existing.length - 1];
+              const b = incoming[incoming.length - 1];
+              if (
+                a.time === b.time &&
+                a.open === b.open &&
+                a.high === b.high &&
+                a.low === b.low &&
+                a.close === b.close &&
+                a.volume === b.volume
+              ) {
+                return prev;
+              }
+            }
+            return {
+              ...prev,
+              [cacheKey]: incoming,
+            };
+          });
         }
       } catch {
         // Offline or network error; keep fallback series
@@ -682,7 +755,19 @@ export function useMarketRealtime({
     const matchesActive = active ? isSameSyncedAsset(quote.symbol, active.ticker) : false;
 
     if (matchesActive) {
-      setSharedLiveQuote(quote);
+      setSharedLiveQuote((prev) => {
+        if (
+          prev &&
+          prev.symbol === quote.symbol &&
+          prev.price === quote.price &&
+          prev.bid === quote.bid &&
+          prev.ask === quote.ask &&
+          prev.changePct === quote.changePct
+        ) {
+          return prev;
+        }
+        return quote;
+      });
     }
 
     if (matchesActive && active && isDirectBondQuotedInPercent(active)) {
@@ -713,6 +798,21 @@ export function useMarketRealtime({
 
       const prevHigh = existing?.dayHigh ?? (matchesActive ? active?.dayHigh : undefined) ?? livePrice;
       const prevLow = existing?.dayLow ?? (matchesActive ? active?.dayLow : undefined) ?? livePrice;
+      const nextDayHigh = Math.max(prevHigh > 0 ? prevHigh : livePrice, livePrice);
+      const nextDayLow = Math.min(prevLow > 0 ? prevLow : livePrice, livePrice);
+
+      if (
+        existing &&
+        existing.dataSource === 'live' &&
+        existing.price === livePrice &&
+        existing.previousClose === basePrevClose &&
+        existing.change === nextChange &&
+        existing.changePercent === nextChangePct &&
+        existing.dayHigh === nextDayHigh &&
+        existing.dayLow === nextDayLow
+      ) {
+        return prev;
+      }
 
       return {
         ...prev,
@@ -722,8 +822,8 @@ export function useMarketRealtime({
           previousClose: basePrevClose,
           change: nextChange,
           changePercent: nextChangePct,
-          dayHigh: Math.max(prevHigh > 0 ? prevHigh : livePrice, livePrice),
-          dayLow: Math.min(prevLow > 0 ? prevLow : livePrice, livePrice),
+          dayHigh: nextDayHigh,
+          dayLow: nextDayLow,
           lastUpdatedAt: quote.timestamp || new Date().toISOString(),
           dataSource: 'live',
         },

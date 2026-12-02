@@ -42,7 +42,7 @@ interface ChartMarketSearchBarProps {
   onSelectMarketAsset: (candidate: MarketAssetCandidate) => void;
 }
 
-export const ChartMarketSearchBar: React.FC<ChartMarketSearchBarProps> = ({
+export const ChartMarketSearchBar: React.FC<ChartMarketSearchBarProps> = React.memo(({
   ticker,
   assetName,
   exchange,
@@ -455,4 +455,4 @@ export const ChartMarketSearchBar: React.FC<ChartMarketSearchBarProps> = ({
       )}
     </>
   );
-};
+});

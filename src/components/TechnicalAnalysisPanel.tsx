@@ -34,7 +34,7 @@ interface TechnicalAnalysisPanelProps {
   onResetRealtime: () => void;
 }
 
-export const TechnicalAnalysisPanel: React.FC<TechnicalAnalysisPanelProps> = ({
+export const TechnicalAnalysisPanel: React.FC<TechnicalAnalysisPanelProps> = React.memo(({
   asset,
   summary,
   analysisInterval,
@@ -437,4 +437,4 @@ export const TechnicalAnalysisPanel: React.FC<TechnicalAnalysisPanelProps> = ({
     </div>
     </div>
   );
-};
+});

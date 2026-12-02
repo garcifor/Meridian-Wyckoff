@@ -24,6 +24,13 @@ import type {
   OHLCVBar,
   SupportResistanceLevel,
 } from '../types/market';
+import {
+  computeVisiblePriceCenter,
+  lockPriceRangeForTimeZoom,
+  scaleCenteredPriceRange,
+  type PriceAxisDragState,
+  type PriceRange,
+} from '../shared/utils/chartPriceScale';
 import { isDirectBondQuotedInPercent } from '../utils/formatters';
 import { getMainChartSourceInfo } from '../utils/fundamentalGlossary';
 import {
@@ -140,8 +147,9 @@ export const TechnicalChart: React.FC<TechnicalChartProps> = ({
   const [manualSrInput, setManualSrInput] = useState('');
 
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const [hoverY, setHoverY] = useState<number | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [isScalingPrice, setIsScalingPrice] = useState(false);
+  const [manualPriceRange, setManualPriceRange] = useState<PriceRange | null>(null);
 
   const activeSeries = history;
   const priceQuoteAsset = useMemo(() => ({ ...assetMeta, currency }), [assetMeta, currency]);
@@ -271,18 +279,36 @@ export const TechnicalChart: React.FC<TechnicalChartProps> = ({
     [viewport, activeSeries.length]
   );
 
-  const visibleBars = activeSeries.slice(safeVp.start, safeVp.end);
-  const visSma20 = computed.sma20.slice(safeVp.start, safeVp.end);
-  const visSma50 = computed.sma50.slice(safeVp.start, safeVp.end);
-  const visEma200 = computed.ema200.slice(safeVp.start, safeVp.end);
-  const visBbUpper = computed.bb.upper.slice(safeVp.start, safeVp.end);
-  const visBbLower = computed.bb.lower.slice(safeVp.start, safeVp.end);
-  const visRsi = computed.rsi.slice(safeVp.start, safeVp.end);
-  const visStochK = computed.stoch.k.slice(safeVp.start, safeVp.end);
-  const visStochD = computed.stoch.d.slice(safeVp.start, safeVp.end);
-  const visMacd = computed.macd.macd.slice(safeVp.start, safeVp.end);
-  const visSignal = computed.macd.signal.slice(safeVp.start, safeVp.end);
-  const visHist = computed.macd.histogram.slice(safeVp.start, safeVp.end);
+  const {
+    visibleBars,
+    visSma20,
+    visSma50,
+    visEma200,
+    visBbUpper,
+    visBbLower,
+    visRsi,
+    visStochK,
+    visStochD,
+    visMacd,
+    visSignal,
+    visHist,
+  } = useMemo(
+    () => ({
+      visibleBars: activeSeries.slice(safeVp.start, safeVp.end),
+      visSma20: computed.sma20.slice(safeVp.start, safeVp.end),
+      visSma50: computed.sma50.slice(safeVp.start, safeVp.end),
+      visEma200: computed.ema200.slice(safeVp.start, safeVp.end),
+      visBbUpper: computed.bb.upper.slice(safeVp.start, safeVp.end),
+      visBbLower: computed.bb.lower.slice(safeVp.start, safeVp.end),
+      visRsi: computed.rsi.slice(safeVp.start, safeVp.end),
+      visStochK: computed.stoch.k.slice(safeVp.start, safeVp.end),
+      visStochD: computed.stoch.d.slice(safeVp.start, safeVp.end),
+      visMacd: computed.macd.macd.slice(safeVp.start, safeVp.end),
+      visSignal: computed.macd.signal.slice(safeVp.start, safeVp.end),
+      visHist: computed.macd.histogram.slice(safeVp.start, safeVp.end),
+    }),
+    [activeSeries, computed, safeVp.start, safeVp.end]
+  );
 
   const autoSR = useMemo(() => {
     if (!showSupportResistance) {
@@ -352,10 +378,18 @@ export const TechnicalChart: React.FC<TechnicalChartProps> = ({
       ? Math.max(260, containerHeight - rsiHeight - stochHeight - macdHeight - axisHeight - 4)
       : 280;
 
+  useEffect(() => {
+    setManualPriceRange(null);
+  }, [ticker, chartPeriod, candleInterval, intradayRange]);
+
   const widthRef = useRef(width);
   widthRef.current = width;
   const totalBarsRef = useRef(activeSeries.length);
   totalBarsRef.current = activeSeries.length;
+  const priceScaleDragRef = useRef<PriceAxisDragState | null>(null);
+  const renderedPriceExtentRef = useRef<PriceRange>({ min: 0, max: 100 });
+  const autoPriceExtentRef = useRef<PriceRange>({ min: 0, max: 100 });
+  const visibleCandleBoundsRef = useRef<PriceRange>({ min: 0, max: 100 });
 
   useEffect(() => {
     const el = containerRef.current;
@@ -377,6 +411,10 @@ export const TechnicalChart: React.FC<TechnicalChartProps> = ({
         return;
       }
 
+      // Zoom en eje de tiempo: mantener el eje de precio fijo sin recentrarlo
+      setManualPriceRange((prev) =>
+        lockPriceRangeForTimeZoom(prev, renderedPriceExtentRef.current)
+      );
       const factor = e.deltaY < 0 ? 0.78 : 1.28;
       setViewport((prev) =>
         zoomViewport(prev.start, prev.end, totalBarsRef.current, factor, anchorRatio, 12)
@@ -390,9 +428,18 @@ export const TechnicalChart: React.FC<TechnicalChartProps> = ({
 
   useEffect(() => {
     const targetWin = containerRef.current?.ownerDocument?.defaultView || window;
-    const onWindowMouseMove = (e: MouseEvent) => {
+    let rafId: number | null = null;
+    let latestX = 0;
+    let latestY = 0;
+
+    const flushDrag = () => {
+      rafId = null;
+      if (priceScaleDragRef.current) {
+        setManualPriceRange(scaleCenteredPriceRange(priceScaleDragRef.current, latestY));
+        return;
+      }
       if (!dragStateRef.current.active) return;
-      const dx = e.clientX - dragStateRef.current.startX;
+      const dx = latestX - dragStateRef.current.startX;
       const span = Math.max(12, dragStateRef.current.origEnd - dragStateRef.current.origStart);
       const barsPerPx = span / Math.max(180, widthRef.current - padLeft - padRight);
       const deltaBars = Math.round(-dx * barsPerPx);
@@ -406,7 +453,24 @@ export const TechnicalChart: React.FC<TechnicalChartProps> = ({
         )
       );
     };
+
+    const onWindowMouseMove = (e: MouseEvent) => {
+      if (!priceScaleDragRef.current && !dragStateRef.current.active) return;
+      latestX = e.clientX;
+      latestY = e.clientY;
+      if (rafId === null) {
+        rafId = targetWin.requestAnimationFrame(flushDrag);
+      }
+    };
     const onWindowMouseUp = () => {
+      if (rafId !== null) {
+        targetWin.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (priceScaleDragRef.current) {
+        priceScaleDragRef.current = null;
+        setIsScalingPrice(false);
+      }
       if (dragStateRef.current.active) {
         dragStateRef.current.active = false;
         setIsDragging(false);
@@ -415,21 +479,56 @@ export const TechnicalChart: React.FC<TechnicalChartProps> = ({
     targetWin.addEventListener('mousemove', onWindowMouseMove);
     targetWin.addEventListener('mouseup', onWindowMouseUp);
     return () => {
+      if (rafId !== null) {
+        targetWin.cancelAnimationFrame(rafId);
+      }
       targetWin.removeEventListener('mousemove', onWindowMouseMove);
       targetWin.removeEventListener('mouseup', onWindowMouseUp);
     };
   }, [popout.isDetached, portalWin]);
 
-  const handleSvgMouseDown = (e: React.MouseEvent<SVGSVGElement>) => {
+  const handlePriceAxisMouseDown = useCallback((e: React.MouseEvent<SVGRectElement>) => {
+    if (e.button !== 0 || totalBarsRef.current === 0) return;
+    e.preventDefault();
+    const center =
+      computeVisiblePriceCenter(
+        visibleCandleBoundsRef.current.min,
+        visibleCandleBoundsRef.current.max
+      ) ?? (renderedPriceExtentRef.current.min + renderedPriceExtentRef.current.max) / 2;
+
+    priceScaleDragRef.current = {
+      startY: e.clientY,
+      startSpan: Math.max(
+        1e-6,
+        renderedPriceExtentRef.current.max - renderedPriceExtentRef.current.min
+      ),
+      centerPrice: center,
+      baseAutoSpan: Math.max(
+        1e-6,
+        autoPriceExtentRef.current.max - autoPriceExtentRef.current.min
+      ),
+    };
+    setIsScalingPrice(true);
+    setManualPriceRange(scaleCenteredPriceRange(priceScaleDragRef.current, e.clientY));
+  }, []);
+
+  const handlePriceAxisDoubleClick = useCallback(() => {
+    setManualPriceRange(null);
+  }, []);
+
+  const safeVpRef = useRef(safeVp);
+  safeVpRef.current = safeVp;
+
+  const handleSvgMouseDown = useCallback((e: React.MouseEvent<SVGSVGElement>) => {
     if (e.button !== 0) return;
     dragStateRef.current = {
       active: true,
       startX: e.clientX,
-      origStart: safeVp.start,
-      origEnd: safeVp.end,
+      origStart: safeVpRef.current.start,
+      origEnd: safeVpRef.current.end,
     };
     setIsDragging(true);
-  };
+  }, []);
 
   const handleTimelineScrub = (clientX: number) => {
     const track = timelineRef.current;
@@ -445,10 +544,18 @@ export const TechnicalChart: React.FC<TechnicalChartProps> = ({
     setViewport({ start: nextStart, end: nextStart + span });
   };
 
-  const handleZoomIn = () =>
+  const handleZoomIn = () => {
+    setManualPriceRange((prev) =>
+      lockPriceRangeForTimeZoom(prev, renderedPriceExtentRef.current)
+    );
     setViewport((prev) => zoomViewport(prev.start, prev.end, activeSeries.length, 0.72, 0.5, 12));
-  const handleZoomOut = () =>
+  };
+  const handleZoomOut = () => {
+    setManualPriceRange((prev) =>
+      lockPriceRangeForTimeZoom(prev, renderedPriceExtentRef.current)
+    );
     setViewport((prev) => zoomViewport(prev.start, prev.end, activeSeries.length, 1.38, 0.5, 12));
+  };
   const handlePanLeft = () =>
     setViewport((prev) =>
       panViewport(
@@ -475,7 +582,20 @@ export const TechnicalChart: React.FC<TechnicalChartProps> = ({
       return clampViewport(activeSeries.length - span, activeSeries.length, activeSeries.length, 12);
     });
 
-  const priceExtent = useMemo(() => {
+  const visibleCandleBounds = useMemo(() => {
+    let min = Infinity;
+    let max = -Infinity;
+    for (const b of visibleBars) {
+      if (b.low < min) min = b.low;
+      if (b.high > max) max = b.high;
+    }
+    if (!Number.isFinite(min) || !Number.isFinite(max)) {
+      return { min: 0, max: 100 };
+    }
+    return { min, max };
+  }, [visibleBars]);
+
+  const autoPriceExtent = useMemo(() => {
     let min = Infinity;
     let max = -Infinity;
     visibleBars.forEach((b, i) => {
@@ -527,6 +647,11 @@ export const TechnicalChart: React.FC<TechnicalChartProps> = ({
     manualLevels,
   ]);
 
+  const priceExtent = manualPriceRange ?? autoPriceExtent;
+  visibleCandleBoundsRef.current = visibleCandleBounds;
+  autoPriceExtentRef.current = autoPriceExtent;
+  renderedPriceExtentRef.current = priceExtent;
+
   const maxVol = useMemo(() => Math.max(1, ...visibleBars.map((b) => b.volume)), [visibleBars]);
 
   const macdExtent = useMemo(() => {
@@ -542,25 +667,13 @@ export const TechnicalChart: React.FC<TechnicalChartProps> = ({
     return absMax * 1.15;
   }, [visibleBars.length, visMacd, visSignal, visHist]);
 
-  const stepX = plotWidth / Math.max(1, visibleBars.length);
   const activeIdx =
     hoverIdx !== null && visibleBars[hoverIdx] ? hoverIdx : visibleBars.length - 1;
   const activeBar = visibleBars[activeIdx];
 
-  const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (dragStateRef.current.active) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const relX = e.clientX - rect.left - padLeft;
-    const relY = e.clientY - rect.top;
-    if (relX < 0 || relX > plotWidth) {
-      setHoverIdx(null);
-      setHoverY(null);
-      return;
-    }
-    const idx = Math.min(visibleBars.length - 1, Math.max(0, Math.floor(relX / stepX)));
+  const handleHoverIdxChange = useCallback((idx: number | null) => {
     setHoverIdx(idx);
-    setHoverY(relY);
-  };
+  }, []);
 
   const totalLen = Math.max(1, activeSeries.length);
   const scrubLeftPct = (safeVp.start / totalLen) * 100;
@@ -685,7 +798,7 @@ export const TechnicalChart: React.FC<TechnicalChartProps> = ({
         ref={containerRef}
         className={`w-full select-none ${
           popout.isDetached ? 'flex-1 min-h-[280px] overflow-hidden' : ''
-        } ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
+        } ${isScalingPrice ? 'cursor-ns-resize' : 'cursor-crosshair'}`}
       >
         <CandlestickSvgCanvas
           width={width}
@@ -728,16 +841,11 @@ export const TechnicalChart: React.FC<TechnicalChartProps> = ({
           price={price}
           previousClose={previousClose}
           isPercentQuote={isPercentQuote}
-          hoverIdx={hoverIdx}
-          hoverY={hoverY}
-          activeBar={activeBar}
-          isDragging={isDragging}
+          isDragging={isDragging || isScalingPrice}
           onMouseDown={handleSvgMouseDown}
-          onMouseMove={handleMouseMove}
-          onMouseLeave={() => {
-            setHoverIdx(null);
-            setHoverY(null);
-          }}
+          onHoverIdxChange={handleHoverIdxChange}
+          onPriceAxisMouseDown={handlePriceAxisMouseDown}
+          onPriceAxisDoubleClick={handlePriceAxisDoubleClick}
         />
       </div>
 

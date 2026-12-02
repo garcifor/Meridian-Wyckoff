@@ -5,6 +5,13 @@ import type {
 } from '../../../../server/trading/types';
 import type { OHLCVBar } from '../../../types/market';
 import {
+  computeVisiblePriceCenter,
+  lockPriceRangeForTimeZoom,
+  scaleCenteredPriceRange,
+  type PriceAxisDragState,
+  type PriceRange,
+} from '../../../shared/utils/chartPriceScale';
+import {
   calculateBollingerBands,
   calculateEMA,
   calculateMACD,
@@ -167,9 +174,18 @@ export class OperativaCanvasChart {
   private draggableHandles: DraggableHandle[] = [];
   private draggingHandle: DraggableHandle | null = null;
   private draggingPreviewPrice: number | null = null;
+  private manualPriceRange: PriceRange | null = null;
+  private priceScaleDrag: PriceAxisDragState | null = null;
+  private lastAutoPriceRange: PriceRange = { min: 0, max: 100 };
 
   private resizeObserver: ResizeObserver | null = null;
   private boundHandlers: Array<() => void> = [];
+  private renderRafId: number | null = null;
+  private pendingFullRender = false;
+  private lastHoverCandleIdx: number | null = null;
+  private baseCanvas: HTMLCanvasElement | null = null;
+  private baseCtx: CanvasRenderingContext2D | null = null;
+  private baseDirty = true;
 
   constructor(canvas: HTMLCanvasElement, callbacks: OperativaChartCallbacks = {}) {
     this.canvas = canvas;
@@ -182,10 +198,62 @@ export class OperativaCanvasChart {
   }
 
   destroy() {
+    if (this.renderRafId !== null) {
+      this._getWin().cancelAnimationFrame(this.renderRafId);
+      this.renderRafId = null;
+    }
     this.boundHandlers.forEach((off) => off());
     this.boundHandlers = [];
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
+  }
+
+  private scheduleRender(crosshairOnly = false) {
+    if (!crosshairOnly) {
+      this.pendingFullRender = true;
+    }
+    if (this.renderRafId !== null) return;
+    const win = this._getWin();
+    this.renderRafId = win.requestAnimationFrame(() => {
+      this.renderRafId = null;
+      const doFull = this.pendingFullRender || this.baseDirty || !this.baseCanvas;
+      this.pendingFullRender = false;
+      if (doFull) {
+        this.render();
+      } else {
+        this._presentCrosshairOnly();
+      }
+    });
+  }
+
+  private _ensureBaseCanvas(): CanvasRenderingContext2D | null {
+    const doc = this.canvas.ownerDocument || document;
+    if (!this.baseCanvas || this.baseCanvas.ownerDocument !== doc) {
+      this.baseCanvas = doc.createElement('canvas');
+      this.baseCtx = this.baseCanvas.getContext('2d');
+      this.baseDirty = true;
+    }
+    if (
+      this.baseCanvas.width !== this.canvas.width ||
+      this.baseCanvas.height !== this.canvas.height
+    ) {
+      this.baseCanvas.width = this.canvas.width;
+      this.baseCanvas.height = this.canvas.height;
+      this.baseDirty = true;
+    }
+    return this.baseCtx;
+  }
+
+  private _presentCrosshairOnly() {
+    if (!this.width || !this.height || !this.baseCanvas) return;
+    const ctx = this.ctx;
+    const dpr = this._getWin().devicePixelRatio || 1;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(this.baseCanvas, 0, 0);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (this.mouse.inside && this.candles.length) {
+      this._drawCrosshair(ctx, this.layout);
+    }
   }
 
   private _getWin(): Window {
@@ -202,9 +270,13 @@ export class OperativaCanvasChart {
     if (!ctx) throw new Error('Canvas 2D context not available');
     this.canvas = canvas;
     this.ctx = ctx;
+    this.baseCanvas = null;
+    this.baseCtx = null;
+    this.baseDirty = true;
     this.isPanning = false;
     this.draggingHandle = null;
     this.draggingPreviewPrice = null;
+    this.priceScaleDrag = null;
     this.mouse.inside = false;
     this._bindEvents();
     this.resize();
@@ -213,10 +285,13 @@ export class OperativaCanvasChart {
   setData(candles: WyckoffCandle[], decimals = 2, resetView = true) {
     this.candles = candles || [];
     this.decimals = decimals;
+    this.lastHoverCandleIdx = null;
     this._recomputeIndicators();
     if (resetView) {
       this.viewCount = Math.min(Math.max(55, this.candles.length + 8), 140);
       this.viewStart = Math.max(0, this.candles.length - this.viewCount + this.rightPadBars);
+      this.manualPriceRange = null;
+      this.priceScaleDrag = null;
     } else {
       const maxStart = Math.max(0, this.candles.length - this.viewCount + this.rightPadBars);
       if (this.viewStart + this.viewCount < this.candles.length + 2) {
@@ -380,6 +455,12 @@ export class OperativaCanvasChart {
     const pad = (maxP - minP) * 0.1;
     minP -= pad;
     maxP += pad;
+    this.lastAutoPriceRange = { min: minP, max: maxP };
+
+    if (this.manualPriceRange) {
+      minP = this.manualPriceRange.min;
+      maxP = this.manualPriceRange.max;
+    }
 
     this.layout = {
       axisW,
@@ -442,61 +523,73 @@ export class OperativaCanvasChart {
     this._computeLayout();
     this.draggableHandles = [];
 
-    const ctx = this.ctx;
+    const dpr = this._getWin().devicePixelRatio || 1;
+    const bCtx = this._ensureBaseCanvas();
+    const targetCtx = bCtx || this.ctx;
+    targetCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const L = this.layout;
 
-    ctx.fillStyle = '#0B101B';
-    ctx.fillRect(0, 0, this.width, this.height);
+    targetCtx.fillStyle = '#0B101B';
+    targetCtx.fillRect(0, 0, this.width, this.height);
 
     if (!this.candles.length) {
-      ctx.fillStyle = '#94a3b8';
-      ctx.font = '13px DM Sans, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('Cargando gráfico de mercado...', this.width / 2, this.height / 2);
+      targetCtx.fillStyle = '#94a3b8';
+      targetCtx.font = '13px DM Sans, sans-serif';
+      targetCtx.textAlign = 'center';
+      targetCtx.fillText('Cargando gráfico de mercado...', this.width / 2, this.height / 2);
+      this.baseDirty = false;
+      if (bCtx && this.baseCanvas) {
+        this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+        this.ctx.drawImage(this.baseCanvas, 0, 0);
+        this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
       return;
     }
 
-    this._drawGridAndAxes(ctx, L);
-    if (this.indicators.bollinger) this._drawBollinger(ctx, L);
-    this._drawCandles(ctx, L);
+    this._drawGridAndAxes(targetCtx, L);
+    if (this.indicators.bollinger) this._drawBollinger(targetCtx, L);
+    this._drawCandles(targetCtx, L);
 
     // Overlays de medias / VWAP
-    if (this.indicators.sma20) this._drawLineSeries(ctx, L, this.sma20, '#38bdf8', 1.4);
-    if (this.indicators.sma50) this._drawLineSeries(ctx, L, this.sma50, '#f59e0b', 1.5);
-    if (this.indicators.sma200) this._drawLineSeries(ctx, L, this.sma200, '#c084fc', 1.6);
-    if (this.indicators.ema21) this._drawLineSeries(ctx, L, this.ema21, '#22d3ee', 1.3, [4, 3]);
-    if (this.indicators.vwap) this._drawLineSeries(ctx, L, this.vwap, '#fb923c', 1.6);
+    if (this.indicators.sma20) this._drawLineSeries(targetCtx, L, this.sma20, '#38bdf8', 1.4);
+    if (this.indicators.sma50) this._drawLineSeries(targetCtx, L, this.sma50, '#f59e0b', 1.5);
+    if (this.indicators.sma200) this._drawLineSeries(targetCtx, L, this.sma200, '#c084fc', 1.6);
+    if (this.indicators.ema21) this._drawLineSeries(targetCtx, L, this.ema21, '#22d3ee', 1.3, [4, 3]);
+    if (this.indicators.vwap) this._drawLineSeries(targetCtx, L, this.vwap, '#fb923c', 1.6);
 
     // Posición abierta, órdenes activas, precio live + Bid/Ask y borrador interactivo
-    this._drawLiveQuoteBidAsk(ctx, L);
-    this._drawOpenPosition(ctx, L);
-    this._drawActiveOrders(ctx, L);
-    this._drawDraftOrder(ctx, L);
+    this._drawLiveQuoteBidAsk(targetCtx, L);
+    this._drawOpenPosition(targetCtx, L);
+    this._drawActiveOrders(targetCtx, L);
+    this._drawDraftOrder(targetCtx, L);
 
     // Subpaneles técnicos
     for (const pane of L.subPanes) {
-      if (pane.id === 'volume') this._drawVolumePane(ctx, L, pane);
-      else if (pane.id === 'rsi') this._drawRsiPane(ctx, L, pane);
-      else if (pane.id === 'macd') this._drawMacdPane(ctx, L, pane);
-      else if (pane.id === 'stochastic') this._drawStochasticPane(ctx, L, pane);
+      if (pane.id === 'volume') this._drawVolumePane(targetCtx, L, pane);
+      else if (pane.id === 'rsi') this._drawRsiPane(targetCtx, L, pane);
+      else if (pane.id === 'macd') this._drawMacdPane(targetCtx, L, pane);
+      else if (pane.id === 'stochastic') this._drawStochasticPane(targetCtx, L, pane);
     }
 
     // Separadores de paneles
-    ctx.strokeStyle = '#1e293b';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
+    targetCtx.strokeStyle = '#1e293b';
+    targetCtx.lineWidth = 1;
+    targetCtx.beginPath();
     for (const pane of L.subPanes) {
-      ctx.moveTo(0, pane.top);
-      ctx.lineTo(this.width, pane.top);
+      targetCtx.moveTo(0, pane.top);
+      targetCtx.lineTo(this.width, pane.top);
     }
-    ctx.moveTo(L.plotW, 0);
-    ctx.lineTo(L.plotW, this.height - L.timeH);
-    ctx.moveTo(0, this.height - L.timeH);
-    ctx.lineTo(this.width, this.height - L.timeH);
-    ctx.stroke();
+    targetCtx.moveTo(L.plotW, 0);
+    targetCtx.lineTo(L.plotW, this.height - L.timeH);
+    targetCtx.moveTo(0, this.height - L.timeH);
+    targetCtx.lineTo(this.width, this.height - L.timeH);
+    targetCtx.stroke();
 
-    if (this.mouse.inside) {
-      this._drawCrosshair(ctx, L);
+    this.baseDirty = false;
+    if (bCtx && this.baseCanvas) {
+      this._presentCrosshairOnly();
+    } else if (this.mouse.inside) {
+      this._drawCrosshair(this.ctx, L);
     }
   }
 
@@ -1275,17 +1368,40 @@ export class OperativaCanvasChart {
       ctx.textBaseline = 'middle';
       ctx.fillText(tLabel, bx + badgeW / 2, this.height - L.timeH / 2);
 
-      this.callbacks.onHoverCandle?.({
-        idx,
-        candle: c,
-        rsi: this.rsi[idx] ?? null,
-        macd: this.macd.macd[idx] ?? null,
-        stochK: this.stoch.k[idx] ?? null,
-        sma20: this.sma20[idx] ?? null,
-        ema21: this.ema21[idx] ?? null,
-      });
+      if (idx !== this.lastHoverCandleIdx) {
+        this.lastHoverCandleIdx = idx;
+        this.callbacks.onHoverCandle?.({
+          idx,
+          candle: c,
+          rsi: this.rsi[idx] ?? null,
+          macd: this.macd.macd[idx] ?? null,
+          stochK: this.stoch.k[idx] ?? null,
+          sma20: this.sma20[idx] ?? null,
+          ema21: this.ema21[idx] ?? null,
+        });
+      }
     }
     ctx.restore();
+  }
+
+  private _getVisibleCandlePriceCenter(): number {
+    const startIdx = Math.max(0, Math.floor(this.viewStart));
+    const endIdx = Math.min(this.candles.length - 1, Math.ceil(this.viewStart + this.viewCount));
+    let vMin = Infinity;
+    let vMax = -Infinity;
+    for (let i = startIdx; i <= endIdx; i++) {
+      const c = this.candles[i];
+      if (!c) continue;
+      if (c.low < vMin) vMin = c.low;
+      if (c.high > vMax) vMax = c.high;
+    }
+    const center = computeVisiblePriceCenter(vMin, vMax);
+    if (center !== null) return center;
+    return (this.lastAutoPriceRange.min + this.lastAutoPriceRange.max) / 2;
+  }
+
+  private _isOnPriceAxis(x: number, y: number): boolean {
+    return x > this.layout.plotW && y >= this.layout.priceTop && y <= this.layout.priceH;
   }
 
   private _findHandleNearY(y: number): DraggableHandle | null {
@@ -1324,6 +1440,11 @@ export class OperativaCanvasChart {
       this.mouse.y = e.clientY - rect.top;
       this.mouse.inside = true;
 
+      if (this.priceScaleDrag) {
+        // Handled cleanly once per animation frame in onWinMouseMove
+        return;
+      }
+
       if (this.draggingHandle) {
         this.mouseMovedDuringDown = true;
         const clampedY = Math.max(6, Math.min(this.layout.priceH - 6, this.mouse.y));
@@ -1332,7 +1453,7 @@ export class OperativaCanvasChart {
         if (this.draggingHandle.kind === 'draft') {
           this.callbacks.onDragDraftLine?.(this.draggingHandle.key as DraftLineKey, px);
         }
-        this.render();
+        this.scheduleRender();
         return;
       }
 
@@ -1344,12 +1465,14 @@ export class OperativaCanvasChart {
         const barsDelta = (dx / this.layout.plotW) * this.viewCount;
         const maxStart = Math.max(0, this.candles.length - 10);
         this.viewStart = Math.max(-10, Math.min(maxStart, this.panStartView - barsDelta));
-        this.render();
+        this.scheduleRender();
         return;
       }
 
-      // Actualizar cursor visual si estamos sobre una línea arrastrable
-      if (this.mouse.y <= this.layout.priceH && this.mouse.x <= this.layout.plotW) {
+      // Actualizar cursor visual si estamos sobre la escala de precios o una línea arrastrable
+      if (this._isOnPriceAxis(this.mouse.x, this.mouse.y)) {
+        el.style.cursor = 'ns-resize';
+      } else if (this.mouse.y <= this.layout.priceH && this.mouse.x <= this.layout.plotW) {
         const handle = this._findHandleNearY(this.mouse.y);
         el.style.cursor = handle
           ? 'ns-resize'
@@ -1360,15 +1483,24 @@ export class OperativaCanvasChart {
         el.style.cursor = 'crosshair';
       }
 
-      this.render();
+      this.scheduleRender(true);
     };
     el.addEventListener('mousemove', onMouseMove);
     this.boundHandlers.push(() => el.removeEventListener('mousemove', onMouseMove));
 
+    const onWinMouseMove = (e: MouseEvent) => {
+      if (!this.priceScaleDrag) return;
+      this.manualPriceRange = scaleCenteredPriceRange(this.priceScaleDrag, e.clientY);
+      this.scheduleRender();
+    };
+    win.addEventListener('mousemove', onWinMouseMove);
+    this.boundHandlers.push(() => win.removeEventListener('mousemove', onWinMouseMove));
+
     const onMouseLeave = () => {
       this.mouse.inside = false;
       this.isPanning = false;
-      this.render();
+      this.lastHoverCandleIdx = null;
+      this.scheduleRender(true);
     };
     el.addEventListener('mouseleave', onMouseLeave);
     this.boundHandlers.push(() => el.removeEventListener('mouseleave', onMouseLeave));
@@ -1378,6 +1510,24 @@ export class OperativaCanvasChart {
       const rect = el.getBoundingClientRect();
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
+
+      if (this._isOnPriceAxis(x, y)) {
+        e.preventDefault();
+        this.priceScaleDrag = {
+          startY: e.clientY,
+          startSpan: Math.max(1e-6, this.layout.maxP - this.layout.minP),
+          centerPrice: this._getVisibleCandlePriceCenter(),
+          baseAutoSpan: Math.max(
+            1e-6,
+            this.lastAutoPriceRange.max - this.lastAutoPriceRange.min
+          ),
+        };
+        this.manualPriceRange = scaleCenteredPriceRange(this.priceScaleDrag, e.clientY);
+        el.style.cursor = 'ns-resize';
+        this.render();
+        return;
+      }
+
       if (x > this.layout.plotW || y > this.layout.priceH) return;
 
       this.mouseMovedDuringDown = false;
@@ -1396,6 +1546,12 @@ export class OperativaCanvasChart {
     this.boundHandlers.push(() => el.removeEventListener('mousedown', onMouseDown));
 
     const onMouseUp = (e: MouseEvent) => {
+      if (this.priceScaleDrag) {
+        this.priceScaleDrag = null;
+        this.render();
+        return;
+      }
+
       if (this.draggingHandle) {
         const finished = this.draggingHandle;
         const finalPx = this.draggingPreviewPrice;
@@ -1424,8 +1580,25 @@ export class OperativaCanvasChart {
     win.addEventListener('mouseup', onMouseUp);
     this.boundHandlers.push(() => win.removeEventListener('mouseup', onMouseUp));
 
+    const onDblClick = (e: MouseEvent) => {
+      const rect = el.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      if (this._isOnPriceAxis(x, y)) {
+        this.manualPriceRange = null;
+        this.render();
+      }
+    };
+    el.addEventListener('dblclick', onDblClick);
+    this.boundHandlers.push(() => el.removeEventListener('dblclick', onDblClick));
+
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      // Zoom en eje de tiempo: mantener el eje de precio fijo sin recentrarlo
+      this.manualPriceRange = lockPriceRangeForTimeZoom(this.manualPriceRange, {
+        min: this.layout.minP,
+        max: this.layout.maxP,
+      });
       const rect = el.getBoundingClientRect();
       const x = e.clientX - rect.left;
       const frac = Math.max(0, Math.min(1, x / this.layout.plotW));
@@ -1436,7 +1609,7 @@ export class OperativaCanvasChart {
         Math.min(Math.max(240, this.candles.length + 25), this.viewCount * factor)
       );
       this.viewStart = anchorIdx - frac * this.viewCount;
-      this.render();
+      this.scheduleRender();
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     this.boundHandlers.push(() => el.removeEventListener('wheel', onWheel));
