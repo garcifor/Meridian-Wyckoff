@@ -34,6 +34,7 @@ import {
   DetachableChartHost,
   DetachChartButton,
   useDetachableWindow,
+  usePortalWindow,
 } from '../../../components/DetachableChartWindow';
 import {
   isSameSyncedAsset,
@@ -202,6 +203,7 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
   const [bottomCollapsed, setBottomCollapsed] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
+  const portalWin = usePortalWindow();
   const chartPopout = useDetachableWindow({
     windowName: 'meridian-popout-operativa',
     title: `Meridian Wyckoff — Operativa · ${symbol} (${timeframe})`,
@@ -500,7 +502,7 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
     chart.attachCanvas(canvas);
     const rafId = requestAnimationFrame(() => chart.resize());
     return () => cancelAnimationFrame(rafId);
-  }, [chartPopout.isDetached]);
+  }, [chartPopout.isDetached, portalWin]);
 
   // Sync indicators to chart
   useEffect(() => {

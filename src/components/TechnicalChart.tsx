@@ -3,6 +3,7 @@ import { Info } from 'lucide-react';
 import {
   DetachableChartHost,
   useDetachableWindow,
+  usePortalWindow,
 } from './DetachableChartWindow';
 import { CandlestickSvgCanvas } from '../features/terminal/components/chart/CandlestickSvgCanvas';
 import {
@@ -225,6 +226,7 @@ export const TechnicalChart: React.FC<TechnicalChartProps> = ({
   const intervalLabel =
     CANDLE_INTERVAL_OPTIONS.find((opt) => opt.value === candleInterval)?.label ?? candleInterval;
 
+  const portalWin = usePortalWindow();
   const popout = useDetachableWindow({
     windowName: 'meridian-popout-terminal',
     title: `Meridian Wyckoff — Terminal · ${ticker} (${intervalLabel})`,
@@ -250,7 +252,7 @@ export const TechnicalChart: React.FC<TechnicalChartProps> = ({
       ro.disconnect();
       targetWin.removeEventListener('resize', updateSize);
     };
-  }, [popout.isDetached]);
+  }, [popout.isDetached, portalWin]);
 
   const computed = useMemo(() => {
     const closes = activeSeries.map((b) => b.close);
@@ -382,7 +384,7 @@ export const TechnicalChart: React.FC<TechnicalChartProps> = ({
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [popout.isDetached]);
+  }, [popout.isDetached, portalWin]);
 
   const dragStateRef = useRef({ active: false, startX: 0, origStart: 0, origEnd: 0 });
 
@@ -416,7 +418,7 @@ export const TechnicalChart: React.FC<TechnicalChartProps> = ({
       targetWin.removeEventListener('mousemove', onWindowMouseMove);
       targetWin.removeEventListener('mouseup', onWindowMouseUp);
     };
-  }, [popout.isDetached]);
+  }, [popout.isDetached, portalWin]);
 
   const handleSvgMouseDown = (e: React.MouseEvent<SVGSVGElement>) => {
     if (e.button !== 0) return;

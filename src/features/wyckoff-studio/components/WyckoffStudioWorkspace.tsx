@@ -23,6 +23,7 @@ import {
   DetachableChartHost,
   DetachChartButton,
   useDetachableWindow,
+  usePortalWindow,
 } from '../../../components/DetachableChartWindow';
 import {
   applyLiveQuoteToLastCandle,
@@ -274,12 +275,14 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
   const [ohlcvReadout, setOhlcvReadout] = useState('O: —  H: —  L: —  C: —  Vol: —');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
+  const portalWin = usePortalWindow();
   const chartPopout = useDetachableWindow({
     windowName: 'meridian-popout-wyckoff',
     title: `Meridian Wyckoff — Wyckoff Studio · ${currentAsset.symbol} (${currentAsset.timeframe})`,
     defaultWidth: 1320,
     defaultHeight: 860,
   });
+  const effectivePopupWindow = chartPopout.popupWindow ?? portalWin;
   const effectiveActive = isActive || chartPopout.isDetached;
 
   // Modals
@@ -954,7 +957,7 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
     chart.attachCanvas(canvas);
     const rafId = requestAnimationFrame(() => chart.resize());
     return () => cancelAnimationFrame(rafId);
-  }, [chartPopout.isDetached]);
+  }, [chartPopout.isDetached, portalWin]);
 
   // Initial catalog, presets, journal & initial asset load
   useEffect(() => {
@@ -1139,7 +1142,7 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    const popWin = chartPopout.popupWindow;
+    const popWin = effectivePopupWindow;
     if (popWin && !popWin.closed) {
       popWin.addEventListener('keydown', onKeyDown);
     }
@@ -1149,7 +1152,7 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
         popWin.removeEventListener('keydown', onKeyDown);
       }
     };
-  }, [replayActive, renderReplaySlice, chartPopout.popupWindow]);
+  }, [replayActive, renderReplaySlice, effectivePopupWindow]);
 
   // Actions
   const handleCsvUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -2194,7 +2197,7 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
       <WyckoffFloatingHelpCard
         descriptor={dynamicHelpEnabled ? canvasHoverCard?.descriptor || null : null}
         anchor={dynamicHelpEnabled ? canvasHoverCard?.anchor || null : null}
-        targetWindow={chartPopout.popupWindow}
+        targetWindow={effectivePopupWindow}
         onMouseEnterCard={() => {
           hoveringHelpCardRef.current = true;
           if (hoverCloseTimerRef.current !== null) {

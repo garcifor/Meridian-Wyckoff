@@ -53,6 +53,7 @@ interface UseMarketRealtimeParams {
   favorites: FavoriteAsset[];
   portfolioTickers: string[];
   activeSection: WorkspaceSection;
+  detachedSections?: ReadonlySet<WorkspaceSection>;
 }
 
 export function useMarketRealtime({
@@ -61,6 +62,7 @@ export function useMarketRealtime({
   favorites,
   portfolioTickers,
   activeSection,
+  detachedSections,
 }: UseMarketRealtimeParams) {
   const [quoteOverrides, setQuoteOverrides] = useState<Record<string, QuoteOverrideEntry>>({});
   const [intradayRange, setIntradayRange] = useState<'1d' | '5d'>('1d');
@@ -458,12 +460,14 @@ export function useMarketRealtime({
   useEffect(() => {
     syncBatchWatchlistQuotes(favorites);
     if (!isLiveStreaming) return;
-    const intervalMs = activeSection === 'carteras' ? 10_000 : 25_000;
+    const isCarterasVisible =
+      activeSection === 'carteras' || Boolean(detachedSections?.has('carteras'));
+    const intervalMs = isCarterasVisible ? 10_000 : 25_000;
     const timer = window.setInterval(() => {
       syncBatchWatchlistQuotes(favorites);
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [favorites, isLiveStreaming, activeSection, syncBatchWatchlistQuotes]);
+  }, [favorites, isLiveStreaming, activeSection, detachedSections, syncBatchWatchlistQuotes]);
 
   // Automatically load real 5Y history + real intraday bars whenever active asset or intradayRange changes
   useEffect(() => {

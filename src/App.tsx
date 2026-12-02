@@ -1,11 +1,21 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AlertModal } from './components/AlertModal';
 import { AlertsPanel } from './components/AlertsPanel';
+import {
+  DetachableTabHost,
+  isTabEffectivelyActive,
+  useDetachableTabs,
+} from './components/DetachableTabSystem';
 import { DownloadCenterView } from './components/DownloadCenterView';
 import { FavoritesWindow } from './components/FavoritesWindow';
 import { GlobalMarketsView } from './components/GlobalMarketsView';
 import { PortfolioView } from './components/PortfolioView';
-import { TopBar, type WorkspaceSection } from './components/TopBar';
+import {
+  getWorkspaceTabDefinition,
+  TopBar,
+  WORKSPACE_TAB_DEFINITIONS,
+  type WorkspaceSection,
+} from './components/TopBar';
 import { TriggeredAlertsBanner, useAlertsState } from './features/alerts';
 import { usePortfolioState } from './features/portfolio';
 import { DriveConflictModal } from './features/portfolio/components/DriveConflictModal';
@@ -43,6 +53,35 @@ export default function App() {
   const [operativaLaunchRequest, setOperativaLaunchRequest] =
     useState<OperativaLaunchRequest | null>(null);
   const [isFavoritesModalOpen, setIsFavoritesModalOpen] = useState(false);
+  const detachableTabs = useDetachableTabs<WorkspaceSection>();
+
+  const focusOrSelectSection = useCallback(
+    (section: WorkspaceSection) => {
+      if (detachableTabs.isDetached(section)) {
+        detachableTabs.focusTab(section);
+      } else {
+        setActiveSection(section);
+      }
+    },
+    [detachableTabs.focusTab, detachableTabs.isDetached]
+  );
+
+  const handleToggleDetachTab = useCallback(
+    (section: WorkspaceSection) => {
+      const def = getWorkspaceTabDefinition(section);
+      if (section === 'wyckoff') setHasVisitedWyckoff(true);
+      else if (section === 'operativa') setHasVisitedOperativa(true);
+      else if (section === 'macro-cava') setHasVisitedMacroCava(true);
+
+      detachableTabs.toggleTab(section, {
+        title: `Meridian Wyckoff — ${def.label}`,
+        label: def.label,
+        defaultWidth: def.defaultWidth,
+        defaultHeight: def.defaultHeight,
+      });
+    },
+    [detachableTabs.toggleTab]
+  );
 
   useEffect(() => {
     if (activeSection === 'terminal') {
@@ -60,17 +99,20 @@ export default function App() {
     }
   }, [activeSection]);
 
-  const handleOpenInWyckoffStudio = useCallback((asset: AssetProfile) => {
-    setHasVisitedWyckoff(true);
-    setWyckoffLaunchRequest({
-      symbol: asset.ticker,
-      name: asset.name,
-      exchange: asset.exchange,
-      currency: asset.currency,
-      requestId: Date.now(),
-    });
-    setActiveSection('wyckoff');
-  }, []);
+  const handleOpenInWyckoffStudio = useCallback(
+    (asset: AssetProfile) => {
+      setHasVisitedWyckoff(true);
+      setWyckoffLaunchRequest({
+        symbol: asset.ticker,
+        name: asset.name,
+        exchange: asset.exchange,
+        currency: asset.currency,
+        requestId: Date.now(),
+      });
+      focusOrSelectSection('wyckoff');
+    },
+    [focusOrSelectSection]
+  );
 
   const handleSendToOperativa = useCallback(
     (payload: Omit<OperativaLaunchRequest, 'requestId'>) => {
@@ -79,9 +121,9 @@ export default function App() {
         ...payload,
         requestId: Date.now(),
       });
-      setActiveSection('operativa');
+      focusOrSelectSection('operativa');
     },
-    []
+    [focusOrSelectSection]
   );
 
   const portfolio = usePortfolioState();
@@ -119,6 +161,7 @@ export default function App() {
     favorites: watchlist.favorites,
     portfolioTickers: portfolio.portfolioTickers,
     activeSection,
+    detachedSections: detachableTabs.detachedIds,
   });
   const alertsState = useAlertsState({
     allAssets: market.allAssets,
@@ -143,9 +186,9 @@ export default function App() {
   const handleSelectAsset = useCallback(
     (ticker: string) => {
       watchlist.setSelectedTicker(ticker);
-      setActiveSection('terminal');
+      focusOrSelectSection('terminal');
     },
-    [watchlist.setSelectedTicker]
+    [watchlist.setSelectedTicker, focusOrSelectSection]
   );
 
   const handleSelectMarketAsset = useCallback(
@@ -155,9 +198,14 @@ export default function App() {
       if (result.isNew) {
         void market.fetchLiveQuoteForTicker(result.ticker, market.intradayRange);
       }
-      setActiveSection('terminal');
+      focusOrSelectSection('terminal');
     },
-    [watchlist.ensureMarketAsset, market.fetchLiveQuoteForTicker, market.intradayRange]
+    [
+      watchlist.ensureMarketAsset,
+      market.fetchLiveQuoteForTicker,
+      market.intradayRange,
+      focusOrSelectSection,
+    ]
   );
 
   const handleWyckoffAssetChange = useCallback(
@@ -227,220 +275,291 @@ export default function App() {
         driveSyncState={storageSync.syncState}
         driveConnected={storageSync.isDriveConnected}
         onClickDriveStatus={() => storageSync.setIsDriveSettingsOpen(true)}
+        detachedTabs={detachableTabs.detachedIds}
+        onToggleDetachTab={handleToggleDetachTab}
+        onFocusDetachedTab={detachableTabs.focusTab}
       />
+
+      {detachableTabs.popupBlockedLabel && (
+        <div className="px-4 lg:px-6 py-2 border-b border-amber-500/40 bg-amber-500/10 text-amber-200 text-xs flex items-center justify-between gap-3">
+          <span>
+            El navegador bloqueó la ventana flotante de{' '}
+            <strong>{detachableTabs.popupBlockedLabel}</strong>. Permite ventanas emergentes para{' '}
+            <strong className="font-mono">localhost</strong> y vuelve a pulsar el icono de
+            desacoplar en la pestaña.
+          </span>
+          <button
+            type="button"
+            onClick={detachableTabs.clearPopupBlocked}
+            className="px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 text-[11px] font-semibold cursor-pointer shrink-0"
+          >
+            Entendido
+          </button>
+        </div>
+      )}
 
       <TriggeredAlertsBanner
         alerts={alertsState.triggeredBanner}
-        onViewAlerts={() => setActiveSection('alertas')}
+        onViewAlerts={() => focusOrSelectSection('alertas')}
         onDismiss={alertsState.dismissBanner}
       />
 
       <main className="flex-1 flex flex-col min-h-0">
-        <div className={activeSection === 'terminal' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}>
-          <TerminalWorkspace
-            allAssets={market.allAssets}
-            favorites={watchlist.favorites}
-            alerts={alertsState.alerts}
-            selectedAsset={market.selectedAsset}
-            selectedAssetAlerts={alertsState.selectedAssetAlerts}
-            preferredTickersSet={watchlist.preferredTickersSet}
-            isSelectedFavorite={watchlist.isTickerFavorite(market.selectedAsset.ticker)}
-            isSelectedPreferred={watchlist.isTickerPreferred(market.selectedAsset.ticker)}
-            isRefreshing={market.isRefreshing}
-            activeChartCandles={market.activeChartCandles}
-            isExactRangeCandles={market.isExactRangeCandles}
-            isLoadingCandles={market.isLoadingCandles}
-            intradayRange={market.intradayRange}
-            chartPeriod={market.chartPeriod}
-            candleInterval={market.candleInterval}
-            recentPeriods={market.recentPeriods}
-            recentIntervals={market.recentIntervals}
-            analysisInterval={market.analysisInterval}
-            analysisIntervalLabel={market.analysisIntervalMeta?.label ?? market.analysisInterval}
-            analysisIntervalFullLabel={
-              market.analysisIntervalMeta?.fullLabel ?? market.analysisInterval
-            }
-            analysisCandles={market.analysisCandles}
-            isLoadingAnalysisCandles={market.isLoadingAnalysisCandles}
-            selectedSummary={market.selectedSummary}
-            selectedRealtimeTicks={market.selectedRealtimeTicks}
-            sharedLiveQuote={market.sharedLiveQuote}
-            isLiveStreaming={market.isLiveStreaming}
-            onSelectAsset={handleSelectAsset}
-            onSelectMarketAsset={handleSelectMarketAsset}
-            onToggleFavorite={watchlist.toggleFavorite}
-            onTogglePreferred={watchlist.toggleMarketPreferred}
-            onOpenFavoritesWindow={() => setActiveSection('favoritos')}
-            onOpenAlertModal={(ticker) => alertsState.setAlertModalTicker(ticker)}
-            onRefreshQuote={market.handleRefreshQuote}
-            onChangeIntradayRange={market.setIntradayRange}
-            onChangePeriodOrInterval={market.handleChangePeriodOrInterval}
-            onChangeAnalysisInterval={market.setAnalysisInterval}
-            onToggleStreaming={market.toggleStreaming}
-            onResetRealtime={market.handleResetRealtime}
-            onToggleAlertPause={alertsState.toggleAlertPause}
-            onReactivateAlert={alertsState.reactivateAlert}
-            onDeleteAlert={alertsState.deleteAlert}
-            onOpenInWyckoffStudio={handleOpenInWyckoffStudio}
-            onOpenInOperativa={(asset) =>
-              handleSendToOperativa({
-                symbol: asset.ticker,
-                name: asset.name,
-                currency: asset.currency,
-              })
-            }
-          />
-        </div>
+        {WORKSPACE_TAB_DEFINITIONS.map((tab) => {
+          const isSelectedInMain = activeSection === tab.id;
+          const isEffectivelyActive = isTabEffectivelyActive(
+            tab.id,
+            activeSection,
+            detachableTabs.detachedIds
+          );
 
-        {hasVisitedWyckoff && (
-          <div className={activeSection === 'wyckoff' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}>
-            <WyckoffStudioWorkspace
-              favorites={watchlist.favorites}
-              syncedAsset={market.selectedAsset}
-              sharedLiveQuote={market.sharedLiveQuote}
-              isLiveStreaming={market.isLiveStreaming}
-              isActive={activeSection === 'wyckoff'}
-              onActiveAssetChange={handleWyckoffAssetChange}
-              launchRequest={wyckoffLaunchRequest}
-              onSendToOperativa={handleSendToOperativa}
-            />
-          </div>
-        )}
+          let content: React.ReactNode = null;
+          let subtitle: string | undefined;
 
-        {hasVisitedOperativa && (
-          <div className={activeSection === 'operativa' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}>
-            <OperativaWorkspace
-              favorites={watchlist.favorites}
-              syncedAsset={market.selectedAsset}
-              sharedLiveQuote={market.sharedLiveQuote}
-              isLiveStreaming={market.isLiveStreaming}
-              isActive={activeSection === 'operativa'}
-              launchRequest={operativaLaunchRequest}
-              onLiveQuoteReceived={market.applyExternalLiveQuote}
-              onActiveSymbolChange={(sym, name) =>
-                handleWyckoffAssetChange({
-                  symbol: sym,
-                  name: name || sym,
-                  isLive: true,
-                  workspaceKey: `LIVE_${sym}_1d`,
-                })
-              }
-              onPaperSnapshotsChanged={handleSyncPaperSnapshots}
-              onOpenCarteras={(portfolioId) => {
-                if (portfolioId) portfolio.setSelectedProfileId(portfolioId);
-                setActiveSection('carteras');
-              }}
-            />
-          </div>
-        )}
+          switch (tab.id) {
+            case 'terminal':
+              subtitle = `${market.selectedAsset.ticker} · ${market.selectedAsset.name}`;
+              content = (
+                <TerminalWorkspace
+                  allAssets={market.allAssets}
+                  favorites={watchlist.favorites}
+                  alerts={alertsState.alerts}
+                  selectedAsset={market.selectedAsset}
+                  selectedAssetAlerts={alertsState.selectedAssetAlerts}
+                  preferredTickersSet={watchlist.preferredTickersSet}
+                  isSelectedFavorite={watchlist.isTickerFavorite(market.selectedAsset.ticker)}
+                  isSelectedPreferred={watchlist.isTickerPreferred(market.selectedAsset.ticker)}
+                  isRefreshing={market.isRefreshing}
+                  activeChartCandles={market.activeChartCandles}
+                  isExactRangeCandles={market.isExactRangeCandles}
+                  isLoadingCandles={market.isLoadingCandles}
+                  intradayRange={market.intradayRange}
+                  chartPeriod={market.chartPeriod}
+                  candleInterval={market.candleInterval}
+                  recentPeriods={market.recentPeriods}
+                  recentIntervals={market.recentIntervals}
+                  analysisInterval={market.analysisInterval}
+                  analysisIntervalLabel={
+                    market.analysisIntervalMeta?.label ?? market.analysisInterval
+                  }
+                  analysisIntervalFullLabel={
+                    market.analysisIntervalMeta?.fullLabel ?? market.analysisInterval
+                  }
+                  analysisCandles={market.analysisCandles}
+                  isLoadingAnalysisCandles={market.isLoadingAnalysisCandles}
+                  selectedSummary={market.selectedSummary}
+                  selectedRealtimeTicks={market.selectedRealtimeTicks}
+                  sharedLiveQuote={market.sharedLiveQuote}
+                  isLiveStreaming={market.isLiveStreaming}
+                  onSelectAsset={handleSelectAsset}
+                  onSelectMarketAsset={handleSelectMarketAsset}
+                  onToggleFavorite={watchlist.toggleFavorite}
+                  onTogglePreferred={watchlist.toggleMarketPreferred}
+                  onOpenFavoritesWindow={() => focusOrSelectSection('favoritos')}
+                  onOpenAlertModal={(ticker) => alertsState.setAlertModalTicker(ticker)}
+                  onRefreshQuote={market.handleRefreshQuote}
+                  onChangeIntradayRange={market.setIntradayRange}
+                  onChangePeriodOrInterval={market.handleChangePeriodOrInterval}
+                  onChangeAnalysisInterval={market.setAnalysisInterval}
+                  onToggleStreaming={market.toggleStreaming}
+                  onResetRealtime={market.handleResetRealtime}
+                  onToggleAlertPause={alertsState.toggleAlertPause}
+                  onReactivateAlert={alertsState.reactivateAlert}
+                  onDeleteAlert={alertsState.deleteAlert}
+                  onOpenInWyckoffStudio={handleOpenInWyckoffStudio}
+                  onOpenInOperativa={(asset) =>
+                    handleSendToOperativa({
+                      symbol: asset.ticker,
+                      name: asset.name,
+                      currency: asset.currency,
+                    })
+                  }
+                />
+              );
+              break;
 
-        {hasVisitedMacroCava && (
-          <div className={activeSection === 'macro-cava' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}>
-            <MacroCavaView
-              onAnalyzeTicker={(ticker, title) =>
-                handleSelectMarketAsset({
-                  ticker,
-                  name: title,
-                  assetClass: inferAssetClassForWyckoffSymbol(ticker),
-                })
-              }
-            />
-          </div>
-        )}
+            case 'wyckoff':
+              if (!hasVisitedWyckoff && !detachableTabs.isDetached('wyckoff')) return null;
+              subtitle = `${market.selectedAsset.ticker} · ${market.selectedAsset.name}`;
+              content = (
+                <WyckoffStudioWorkspace
+                  favorites={watchlist.favorites}
+                  syncedAsset={market.selectedAsset}
+                  sharedLiveQuote={market.sharedLiveQuote}
+                  isLiveStreaming={market.isLiveStreaming}
+                  isActive={isEffectivelyActive}
+                  onActiveAssetChange={handleWyckoffAssetChange}
+                  launchRequest={wyckoffLaunchRequest}
+                  onSendToOperativa={handleSendToOperativa}
+                />
+              );
+              break;
 
-        {activeSection === 'favoritos' && (
-          <FavoritesWindow
-            mode="view"
-            assets={market.allAssets}
-            favorites={watchlist.favorites}
-            alerts={alertsState.alerts}
-            onAddFavorite={handleAddFavorite}
-            onRemoveFavorite={watchlist.removeFavorite}
-            onTogglePreferred={watchlist.togglePreferred}
-            onAnalyzeAsset={handleSelectAsset}
-            onOpenAlertForAsset={(ticker) => alertsState.setAlertModalTicker(ticker)}
-          />
-        )}
+            case 'operativa':
+              if (!hasVisitedOperativa && !detachableTabs.isDetached('operativa')) return null;
+              subtitle = `${market.selectedAsset.ticker} · ${market.selectedAsset.name}`;
+              content = (
+                <OperativaWorkspace
+                  favorites={watchlist.favorites}
+                  syncedAsset={market.selectedAsset}
+                  sharedLiveQuote={market.sharedLiveQuote}
+                  isLiveStreaming={market.isLiveStreaming}
+                  isActive={isEffectivelyActive}
+                  launchRequest={operativaLaunchRequest}
+                  onLiveQuoteReceived={market.applyExternalLiveQuote}
+                  onActiveSymbolChange={(sym, name) =>
+                    handleWyckoffAssetChange({
+                      symbol: sym,
+                      name: name || sym,
+                      isLive: true,
+                      workspaceKey: `LIVE_${sym}_1d`,
+                    })
+                  }
+                  onPaperSnapshotsChanged={handleSyncPaperSnapshots}
+                  onOpenCarteras={(portfolioId) => {
+                    if (portfolioId) portfolio.setSelectedProfileId(portfolioId);
+                    focusOrSelectSection('carteras');
+                  }}
+                />
+              );
+              break;
 
-        {activeSection === 'alertas' && (
-          <div className="p-4 lg:p-6 max-w-7xl mx-auto w-full space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
-              <div>
-                <h1 className="text-lg font-display font-bold text-slate-50">
-                  Centro de Alertas Personalizables
-                </h1>
-                <p className="text-xs text-slate-400">
-                  Supervisa todas tus condiciones activas y disparadas por precio, variación porcentual, RSI(14), cruce de medias o múltiplo PER.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => alertsState.setAlertModalTicker(market.selectedAsset.ticker)}
-                className="px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-md transition-colors cursor-pointer"
-              >
-                + Crear Alerta para {market.selectedAsset.ticker}
-              </button>
-            </div>
+            case 'macro-cava':
+              if (!hasVisitedMacroCava && !detachableTabs.isDetached('macro-cava')) return null;
+              content = (
+                <MacroCavaView
+                  onAnalyzeTicker={(ticker, title) =>
+                    handleSelectMarketAsset({
+                      ticker,
+                      name: title,
+                      assetClass: inferAssetClassForWyckoffSymbol(ticker),
+                    })
+                  }
+                />
+              );
+              break;
 
-            <AlertsPanel
-              alerts={alertsState.alerts}
-              title={`Todas las Alertas (${alertsState.alerts.length})`}
-              subtitle="Haz clic en cualquier ticker para abrir su análisis técnico y fundamental."
-              preferredTickers={watchlist.preferredTickersSet}
-              onTogglePause={alertsState.toggleAlertPause}
-              onReactivate={alertsState.reactivateAlert}
-              onDelete={alertsState.deleteAlert}
-              onSelectAsset={handleSelectAsset}
-            />
-          </div>
-        )}
+            case 'favoritos':
+              content = (
+                <FavoritesWindow
+                  mode="view"
+                  assets={market.allAssets}
+                  favorites={watchlist.favorites}
+                  alerts={alertsState.alerts}
+                  onAddFavorite={handleAddFavorite}
+                  onRemoveFavorite={watchlist.removeFavorite}
+                  onTogglePreferred={watchlist.togglePreferred}
+                  onAnalyzeAsset={handleSelectAsset}
+                  onOpenAlertForAsset={(ticker) => alertsState.setAlertModalTicker(ticker)}
+                />
+              );
+              break;
 
-        {activeSection === 'mercados' && (
-          <GlobalMarketsView
-            assets={market.allAssets}
-            favorites={watchlist.favorites}
-            onAnalyzeAsset={handleSelectAsset}
-            onToggleFavorite={watchlist.toggleMarketPreferred}
-            onImportAssets={handleImportMarketAssets}
-          />
-        )}
+            case 'alertas':
+              content = (
+                <div className="p-4 lg:p-6 max-w-7xl mx-auto w-full space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
+                    <div>
+                      <h1 className="text-lg font-display font-bold text-slate-50">
+                        Centro de Alertas Personalizables
+                      </h1>
+                      <p className="text-xs text-slate-400">
+                        Supervisa todas tus condiciones activas y disparadas por precio, variación porcentual, RSI(14), cruce de medias o múltiplo PER.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => alertsState.setAlertModalTicker(market.selectedAsset.ticker)}
+                      className="px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-md transition-colors cursor-pointer"
+                    >
+                      + Crear Alerta para {market.selectedAsset.ticker}
+                    </button>
+                  </div>
 
-        {activeSection === 'descarga' && (
-          <DownloadCenterView
-            assets={market.allAssets}
-            favorites={watchlist.favorites}
-            selectedTicker={market.selectedAsset.ticker}
-            onSelectAssetInTerminal={handleSelectAsset}
-            onTogglePreferred={watchlist.toggleMarketPreferred}
-            onOpenAddFavorite={() => setIsFavoritesModalOpen(true)}
-          />
-        )}
+                  <AlertsPanel
+                    alerts={alertsState.alerts}
+                    title={`Todas las Alertas (${alertsState.alerts.length})`}
+                    subtitle="Haz clic en cualquier ticker para abrir su análisis técnico y fundamental."
+                    preferredTickers={watchlist.preferredTickersSet}
+                    onTogglePause={alertsState.toggleAlertPause}
+                    onReactivate={alertsState.reactivateAlert}
+                    onDelete={alertsState.deleteAlert}
+                    onSelectAsset={handleSelectAsset}
+                  />
+                </div>
+              );
+              break;
 
-        {activeSection === 'carteras' && (
-          <PortfolioView
-            profiles={portfolio.portfolioProfiles}
-            masterPin={portfolio.portfolioMasterPin}
-            selectedProfileId={portfolio.selectedProfileId}
-            storageSync={storageSync}
-            assets={market.allAssets}
-            favorites={watchlist.favorites}
-            onSaveProfiles={portfolio.setPortfolioProfiles}
-            onUpdateMasterPin={portfolio.setPortfolioMasterPin}
-            onSelectProfile={portfolio.setSelectedProfileId}
-            onSelectAssetInTerminal={handleSelectAsset}
-            onTogglePreferred={watchlist.toggleMarketPreferred}
-            onOpenOperativaAccount={(accountId) =>
-              handleSendToOperativa({
-                symbol: market.selectedAsset.ticker,
-                name: market.selectedAsset.name,
-                currency: market.selectedAsset.currency,
-                accountId,
-              })
-            }
-            onRefreshTickers={market.refreshTickersBatch}
-            onOpenAddFavorite={() => setIsFavoritesModalOpen(true)}
-          />
-        )}
+            case 'mercados':
+              content = (
+                <GlobalMarketsView
+                  assets={market.allAssets}
+                  favorites={watchlist.favorites}
+                  onAnalyzeAsset={handleSelectAsset}
+                  onToggleFavorite={watchlist.toggleMarketPreferred}
+                  onImportAssets={handleImportMarketAssets}
+                />
+              );
+              break;
+
+            case 'descarga':
+              content = (
+                <DownloadCenterView
+                  assets={market.allAssets}
+                  favorites={watchlist.favorites}
+                  selectedTicker={market.selectedAsset.ticker}
+                  onSelectAssetInTerminal={handleSelectAsset}
+                  onTogglePreferred={watchlist.toggleMarketPreferred}
+                  onOpenAddFavorite={() => setIsFavoritesModalOpen(true)}
+                />
+              );
+              break;
+
+            case 'carteras':
+              content = (
+                <PortfolioView
+                  profiles={portfolio.portfolioProfiles}
+                  masterPin={portfolio.portfolioMasterPin}
+                  selectedProfileId={portfolio.selectedProfileId}
+                  storageSync={storageSync}
+                  assets={market.allAssets}
+                  favorites={watchlist.favorites}
+                  onSaveProfiles={portfolio.setPortfolioProfiles}
+                  onUpdateMasterPin={portfolio.setPortfolioMasterPin}
+                  onSelectProfile={portfolio.setSelectedProfileId}
+                  onSelectAssetInTerminal={handleSelectAsset}
+                  onTogglePreferred={watchlist.toggleMarketPreferred}
+                  onOpenOperativaAccount={(accountId) =>
+                    handleSendToOperativa({
+                      symbol: market.selectedAsset.ticker,
+                      name: market.selectedAsset.name,
+                      currency: market.selectedAsset.currency,
+                      accountId,
+                    })
+                  }
+                  onRefreshTickers={market.refreshTickersBatch}
+                  onOpenAddFavorite={() => setIsFavoritesModalOpen(true)}
+                />
+              );
+              break;
+          }
+
+          return (
+            <DetachableTabHost
+              key={tab.id}
+              tabId={tab.id}
+              label={tab.label}
+              subtitle={subtitle}
+              accent={tab.accent}
+              isSelectedInMain={isSelectedInMain}
+              keepMounted={Boolean(tab.keepMounted)}
+              scrollable={tab.scrollable}
+              controller={detachableTabs}
+            >
+              {content}
+            </DetachableTabHost>
+          );
+        })}
       </main>
 
       <footer className="border-t border-slate-800/70 bg-[#0B101B] px-4 lg:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 shrink-0">

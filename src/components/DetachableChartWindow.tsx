@@ -1,6 +1,16 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ExternalLink, Focus, Minimize2, Monitor } from 'lucide-react';
+
+/**
+ * Provides the active floating popup Window when a subtree is rendered inside
+ * a detached tab or chart portal (null when rendered in the main window).
+ */
+export const PortalWindowContext = createContext<Window | null>(null);
+
+export function usePortalWindow(): Window | null {
+  return useContext(PortalWindowContext);
+}
 
 export interface UseDetachableWindowOptions {
   windowName: string;
@@ -20,7 +30,7 @@ export interface DetachableWindowController {
   clearPopupBlocked: () => void;
 }
 
-function copyStylesToDocument(sourceDoc: Document, targetDoc: Document) {
+export function copyStylesToDocument(sourceDoc: Document, targetDoc: Document) {
   // Remove previously synced nodes so updates replace cleanly
   targetDoc.head.querySelectorAll('[data-meridian-synced-style="1"]').forEach((node) => {
     node.remove();
@@ -381,34 +391,36 @@ export const DetachableChartHost: React.FC<DetachableChartHostProps> = ({
       </div>
 
       {createPortal(
-        <div className="h-screen w-screen flex flex-col overflow-hidden bg-[#0B101B] text-slate-100">
-          <header className="px-3 py-1.5 border-b border-slate-800 bg-[#0F1523] flex items-center justify-between gap-3 shrink-0 select-none">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-              <span className="text-xs font-display font-bold text-slate-100 whitespace-nowrap">
-                Meridian Wyckoff
-              </span>
-              <span
-                className={`px-2 py-0.5 rounded border text-[10.5px] font-semibold whitespace-nowrap ${BADGE_ACCENT[accent]}`}
+        <PortalWindowContext.Provider value={controller.popupWindow}>
+          <div className="h-screen w-screen flex flex-col overflow-hidden bg-[#0B101B] text-slate-100">
+            <header className="px-3 py-1.5 border-b border-slate-800 bg-[#0F1523] flex items-center justify-between gap-3 shrink-0 select-none">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                <span className="text-xs font-display font-bold text-slate-100 whitespace-nowrap">
+                  Meridian Wyckoff
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded border text-[10.5px] font-semibold whitespace-nowrap ${BADGE_ACCENT[accent]}`}
+                >
+                  {moduleLabel}
+                </span>
+                {subtitle && (
+                  <span className="text-xs font-mono text-slate-300 truncate">{subtitle}</span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={controller.reattach}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-amber-500/50 bg-amber-500/15 hover:bg-amber-500/25 text-[11px] font-semibold text-amber-200 whitespace-nowrap cursor-pointer"
+                title="Cerrar ventana flotante y devolver el gráfico a la ventana principal"
               >
-                {moduleLabel}
-              </span>
-              {subtitle && (
-                <span className="text-xs font-mono text-slate-300 truncate">{subtitle}</span>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={controller.reattach}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-amber-500/50 bg-amber-500/15 hover:bg-amber-500/25 text-[11px] font-semibold text-amber-200 whitespace-nowrap cursor-pointer"
-              title="Cerrar ventana flotante y devolver el gráfico a la ventana principal"
-            >
-              <Minimize2 className="w-3 h-3" />
-              <span>Reacoplar</span>
-            </button>
-          </header>
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">{children}</div>
-        </div>,
+                <Minimize2 className="w-3 h-3" />
+                <span>Reacoplar</span>
+              </button>
+            </header>
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">{children}</div>
+          </div>
+        </PortalWindowContext.Provider>,
         controller.portalContainer
       )}
     </>

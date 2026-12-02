@@ -1,6 +1,15 @@
 import React from 'react';
-import { AlertTriangle, Cloud, CloudOff, Loader2, Plus } from 'lucide-react';
+import {
+  AlertTriangle,
+  Cloud,
+  CloudOff,
+  ExternalLink,
+  Loader2,
+  Minimize2,
+  Plus,
+} from 'lucide-react';
 import type { DriveSyncState } from '../features/portfolio/sync/driveSyncEngine';
+import type { DetachableTabAccent } from './DetachableTabSystem';
 
 export type WorkspaceSection =
   | 'terminal'
@@ -13,6 +22,116 @@ export type WorkspaceSection =
   | 'descarga'
   | 'carteras';
 
+export interface WorkspaceTabDefinition {
+  id: WorkspaceSection;
+  label: string;
+  mobileLabel: string;
+  accent: DetachableTabAccent;
+  scrollable: boolean;
+  keepMounted?: boolean;
+  defaultWidth?: number;
+  defaultHeight?: number;
+}
+
+/**
+ * Single source of truth for workspace tabs.
+ * Any future tab added here automatically gets the detach icon in TopBar
+ * and full floating-window support via DetachableTabHost.
+ */
+export const WORKSPACE_TAB_DEFINITIONS: readonly WorkspaceTabDefinition[] = [
+  {
+    id: 'terminal',
+    label: 'Terminal',
+    mobileLabel: 'Terminal',
+    accent: 'blue',
+    scrollable: true,
+    keepMounted: true,
+    defaultWidth: 1440,
+    defaultHeight: 900,
+  },
+  {
+    id: 'wyckoff',
+    label: 'Wyckoff Studio',
+    mobileLabel: 'Wyckoff',
+    accent: 'fuchsia',
+    scrollable: false,
+    keepMounted: true,
+    defaultWidth: 1480,
+    defaultHeight: 920,
+  },
+  {
+    id: 'operativa',
+    label: 'Operativa',
+    mobileLabel: 'Operar',
+    accent: 'emerald',
+    scrollable: false,
+    keepMounted: true,
+    defaultWidth: 1440,
+    defaultHeight: 900,
+  },
+  {
+    id: 'macro-cava',
+    label: 'Macro Cava',
+    mobileLabel: 'Macro',
+    accent: 'amber',
+    scrollable: true,
+    keepMounted: true,
+    defaultWidth: 1380,
+    defaultHeight: 880,
+  },
+  {
+    id: 'favoritos',
+    label: 'Favoritos',
+    mobileLabel: 'Favoritos',
+    accent: 'blue',
+    scrollable: true,
+    defaultWidth: 1280,
+    defaultHeight: 840,
+  },
+  {
+    id: 'alertas',
+    label: 'Alertas',
+    mobileLabel: 'Alertas',
+    accent: 'amber',
+    scrollable: true,
+    defaultWidth: 1240,
+    defaultHeight: 820,
+  },
+  {
+    id: 'mercados',
+    label: 'Mercados',
+    mobileLabel: 'Mercados',
+    accent: 'cyan',
+    scrollable: true,
+    defaultWidth: 1380,
+    defaultHeight: 880,
+  },
+  {
+    id: 'descarga',
+    label: 'Descarga',
+    mobileLabel: 'Descarga',
+    accent: 'blue',
+    scrollable: true,
+    defaultWidth: 1280,
+    defaultHeight: 840,
+  },
+  {
+    id: 'carteras',
+    label: 'Carteras de Inversión',
+    mobileLabel: 'Carteras',
+    accent: 'emerald',
+    scrollable: true,
+    defaultWidth: 1420,
+    defaultHeight: 900,
+  },
+] as const;
+
+export function getWorkspaceTabDefinition(id: WorkspaceSection): WorkspaceTabDefinition {
+  return (
+    WORKSPACE_TAB_DEFINITIONS.find((tab) => tab.id === id) ?? WORKSPACE_TAB_DEFINITIONS[0]
+  );
+}
+
 interface TopBarProps {
   activeSection: WorkspaceSection;
   onSelectSection: (section: WorkspaceSection) => void;
@@ -22,6 +141,9 @@ interface TopBarProps {
   driveSyncState?: DriveSyncState;
   driveConnected?: boolean;
   onClickDriveStatus?: () => void;
+  detachedTabs?: ReadonlySet<WorkspaceSection>;
+  onToggleDetachTab?: (section: WorkspaceSection) => void;
+  onFocusDetachedTab?: (section: WorkspaceSection) => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -33,25 +155,28 @@ export const TopBar: React.FC<TopBarProps> = ({
   driveSyncState = 'disconnected',
   driveConnected = false,
   onClickDriveStatus,
+  detachedTabs,
+  onToggleDetachTab,
+  onFocusDetachedTab,
 }) => {
-  const navItems: Array<{ id: WorkspaceSection; label: string; mobileLabel: string }> = [
-    { id: 'terminal', label: 'Terminal', mobileLabel: 'Terminal' },
-    { id: 'wyckoff', label: 'Wyckoff Studio', mobileLabel: 'Wyckoff' },
-    { id: 'operativa', label: 'Operativa', mobileLabel: 'Operar' },
-    { id: 'macro-cava', label: 'Macro Cava', mobileLabel: 'Macro' },
-    { id: 'favoritos', label: `Favoritos (${favoritesCount})`, mobileLabel: 'Favoritos' },
-    {
-      id: 'alertas',
-      label: triggeredAlertsCount > 0 ? `Alertas (${triggeredAlertsCount})` : 'Alertas',
-      mobileLabel: triggeredAlertsCount > 0 ? `Alertas (${triggeredAlertsCount})` : 'Alertas',
-    },
-    { id: 'mercados', label: 'Mercados', mobileLabel: 'Mercados' },
-    { id: 'descarga', label: 'Descarga', mobileLabel: 'Descarga' },
-    { id: 'carteras', label: 'Carteras de Inversión', mobileLabel: 'Carteras' },
-  ];
+  const navItems = WORKSPACE_TAB_DEFINITIONS.map((tab) => {
+    let label = tab.label;
+    let mobileLabel = tab.mobileLabel;
+    if (tab.id === 'favoritos') {
+      label = `Favoritos (${favoritesCount})`;
+    } else if (tab.id === 'alertas' && triggeredAlertsCount > 0) {
+      label = `Alertas (${triggeredAlertsCount})`;
+      mobileLabel = `Alertas (${triggeredAlertsCount})`;
+    }
+    return {
+      ...tab,
+      displayLabel: label,
+      displayMobileLabel: mobileLabel,
+    };
+  });
 
   return (
-    <header className="h-14 border-b border-slate-800 bg-[#0B101B] px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2 sm:gap-6 lg:gap-8 shrink-0">
+    <header className="h-14 border-b border-slate-800 bg-[#0B101B] px-3 sm:px-4 lg:px-5 flex items-center justify-between gap-2 sm:gap-4 lg:gap-6 shrink-0">
       {/* Zone 1: Single text element wordmark */}
       <button
         type="button"
@@ -61,25 +186,77 @@ export const TopBar: React.FC<TopBarProps> = ({
         Meridian <span className="text-fuchsia-400">Wyckoff</span>
       </button>
 
-      {/* Zone 2: 4 concise single-line text navigation links */}
-      <nav aria-label="Navegación principal" className="flex items-center gap-3 sm:gap-5 lg:gap-7">
+      {/* Zone 2: Navigation tabs with inline detach/reattach icon */}
+      <nav
+        aria-label="Navegación principal"
+        className="flex items-center gap-1.5 sm:gap-2.5 lg:gap-3.5 overflow-x-auto min-w-0 flex-1 justify-start xl:justify-center"
+      >
         {navItems.map((item) => {
           const isActive = activeSection === item.id;
+          const isDetached = Boolean(detachedTabs?.has(item.id));
           return (
-            <button
+            <div
               key={item.id}
-              type="button"
-              onClick={() => onSelectSection(item.id)}
-              aria-current={isActive ? 'page' : undefined}
-              className={`py-4 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer ${
+              className={`group inline-flex items-center gap-0.5 shrink-0 border-b-2 transition-colors ${
                 isActive
-                  ? 'text-slate-50 border-blue-500'
-                  : 'text-slate-400 border-transparent hover:text-slate-200'
+                  ? 'border-blue-500'
+                  : isDetached
+                  ? 'border-amber-500/60'
+                  : 'border-transparent'
               }`}
             >
-              <span className="hidden sm:inline">{item.label}</span>
-              <span className="sm:hidden">{item.mobileLabel}</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectSection(item.id);
+                  if (isDetached) {
+                    onFocusDetachedTab?.(item.id);
+                  }
+                }}
+                aria-current={isActive ? 'page' : undefined}
+                className={`py-4 pl-0.5 text-xs sm:text-[13px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                  isActive
+                    ? 'text-slate-50'
+                    : isDetached
+                    ? 'text-amber-200 hover:text-amber-100'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <span className="hidden sm:inline">{item.displayLabel}</span>
+                <span className="sm:hidden">{item.displayMobileLabel}</span>
+              </button>
+
+              {onToggleDetachTab && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleDetachTab(item.id);
+                  }}
+                  aria-label={
+                    isDetached
+                      ? `Reacoplar pestaña ${item.label}`
+                      : `Desacoplar pestaña ${item.label} en ventana independiente`
+                  }
+                  title={
+                    isDetached
+                      ? `Reacoplar ${item.label} en la ventana principal`
+                      : `Desacoplar ${item.label} para moverla a otra pantalla`
+                  }
+                  className={`p-1 rounded transition-all cursor-pointer shrink-0 ${
+                    isDetached
+                      ? 'text-amber-300 bg-amber-500/15 border border-amber-500/40 hover:bg-amber-500/25'
+                      : 'text-slate-500 opacity-65 group-hover:opacity-100 hover:text-sky-300 hover:bg-sky-500/15'
+                  }`}
+                >
+                  {isDetached ? (
+                    <Minimize2 className="w-3 h-3" aria-hidden="true" />
+                  ) : (
+                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                  )}
+                </button>
+              )}
+            </div>
           );
         })}
       </nav>
