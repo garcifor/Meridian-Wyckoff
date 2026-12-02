@@ -20,6 +20,11 @@ import {
 } from 'lucide-react';
 import type { OperativaLaunchRequest } from '../../operativa';
 import {
+  DetachableChartHost,
+  DetachChartButton,
+  useDetachableWindow,
+} from '../../../components/DetachableChartWindow';
+import {
   applyLiveQuoteToLastCandle,
   isSameSyncedAsset,
   type SharedLiveQuote,
@@ -268,6 +273,14 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
   // Readout & Toast
   const [ohlcvReadout, setOhlcvReadout] = useState('O: —  H: —  L: —  C: —  Vol: —');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  const chartPopout = useDetachableWindow({
+    windowName: 'meridian-popout-wyckoff',
+    title: `Meridian Wyckoff — Wyckoff Studio · ${currentAsset.symbol} (${currentAsset.timeframe})`,
+    defaultWidth: 1320,
+    defaultHeight: 860,
+  });
+  const effectiveActive = isActive || chartPopout.isDetached;
 
   // Modals
   const [assetModalOpen, setAssetModalOpen] = useState(false);
@@ -933,6 +946,16 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
     };
   }, [renderReplaySlice, showToast]);
 
+  // Re-attach existing chart instance seamlessly when moving between main window and floating popup
+  useEffect(() => {
+    const chart = chartRef.current;
+    const canvas = canvasRef.current;
+    if (!chart || !canvas) return;
+    chart.attachCanvas(canvas);
+    const rafId = requestAnimationFrame(() => chart.resize());
+    return () => cancelAnimationFrame(rafId);
+  }, [chartPopout.isDetached]);
+
   // Initial catalog, presets, journal & initial asset load
   useEffect(() => {
     let cancelled = false;
@@ -1008,9 +1031,9 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
   }, [launchRequest, loadLiveMarket]);
 
   // Bidirectional sync: when user changes asset in Terminal (or any Meridian tab)
-  // and switches to Wyckoff Studio, automatically load that exact asset.
+  // and switches to Wyckoff Studio (or keeps its chart detached), automatically load that exact asset.
   useEffect(() => {
-    if (!initializedRef.current || !isActive) return;
+    if (!initializedRef.current || !effectiveActive) return;
     const targetTicker = (syncedAsset.ticker || '').trim();
     if (!targetTicker) return;
     if (normalizeAssetSyncKey(targetTicker) === normalizeAssetSyncKey(assetRef.current.symbol)) {
@@ -1023,7 +1046,7 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
     const tf = isBinance ? '4h' : '1d';
     const prov = isBinance ? 'binance' : 'auto';
     void loadLiveMarket(targetTicker, tf, prov, false, false, false);
-  }, [isActive, syncedAsset.ticker, loadLiveMarket]);
+  }, [effectiveActive, syncedAsset.ticker, loadLiveMarket]);
 
   const activeLiveQuote = useMemo(() => {
     if (!currentAsset.isLive || replayActive || !autoRefreshOn || !isLiveStreaming) return null;
@@ -1051,7 +1074,7 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
   // Auto-refresh interval (30s)
   useEffect(() => {
     if (autoRefreshTimerRef.current) clearInterval(autoRefreshTimerRef.current);
-    if (!autoRefreshOn || !isActive) return;
+    if (!autoRefreshOn || !effectiveActive) return;
     autoRefreshTimerRef.current = setInterval(() => {
       const a = assetRef.current;
       if (a.isLive && !replayActiveRef.current) {
@@ -1061,7 +1084,7 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
     return () => {
       if (autoRefreshTimerRef.current) clearInterval(autoRefreshTimerRef.current);
     };
-  }, [autoRefreshOn, isActive, loadLiveMarket]);
+  }, [autoRefreshOn, effectiveActive, loadLiveMarket]);
 
   // Replay playback timer
   useEffect(() => {
@@ -1080,11 +1103,17 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
     };
   }, [replayActive, replayPlaying, replaySpeedMs, renderReplaySlice]);
 
-  // Keyboard shortcuts
+  // Keyboard shortcuts (main window + detached popup window)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (document.activeElement as HTMLElement | null)?.tagName || '';
-      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
+      const targetTag = (e.target as HTMLElement | null)?.tagName || '';
+      const activeTag = (document.activeElement as HTMLElement | null)?.tagName || '';
+      if (
+        ['INPUT', 'TEXTAREA', 'SELECT'].includes(targetTag) ||
+        ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag)
+      ) {
+        return;
+      }
       if (e.key === 'Escape') {
         setActiveTool('cursor');
         setAssetModalOpen(false);
@@ -1110,8 +1139,17 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [replayActive, renderReplaySlice]);
+    const popWin = chartPopout.popupWindow;
+    if (popWin && !popWin.closed) {
+      popWin.addEventListener('keydown', onKeyDown);
+    }
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (popWin && !popWin.closed) {
+        popWin.removeEventListener('keydown', onKeyDown);
+      }
+    };
+  }, [replayActive, renderReplaySlice, chartPopout.popupWindow]);
 
   // Actions
   const handleCsvUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1626,6 +1664,14 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
           >
             {chartTheme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
           </button>
+
+          <DetachChartButton
+            isDetached={chartPopout.isDetached}
+            onDetach={chartPopout.detach}
+            onReattach={chartPopout.reattach}
+            accent="fuchsia"
+            compact
+          />
         </div>
       </div>
 
@@ -1711,8 +1757,72 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
 
       {/* WORKSPACE PRINCIPAL DE 3 ZONAS */}
       <div className="flex-1 flex flex-col xl:flex-row min-h-0">
-        {/* BARRA LATERAL IZQUIERDA: HERRAMIENTAS DE DIBUJO */}
-        <aside className="flex xl:flex-col items-center gap-1 p-1.5 border-b xl:border-b-0 xl:border-r border-slate-800 bg-[#0F1523] overflow-x-auto xl:overflow-y-auto shrink-0 xl:w-[66px]">
+        <DetachableChartHost
+          controller={chartPopout}
+          moduleLabel="Wyckoff Studio"
+          subtitle={`${currentAsset.symbol} · ${currentAsset.name} · ${currentAsset.timeframe}`}
+          accent="fuchsia"
+          placeholderClassName="flex-1 min-h-[380px] m-4"
+        >
+          <div className="flex-1 flex flex-col min-w-0 min-h-0">
+            {chartPopout.isDetached && (
+              <div className="px-3 py-1.5 border-b border-slate-800 bg-[#0F1523] flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-1">
+                  <select
+                    value={timeframe}
+                    onChange={(e) => {
+                      const nextTf = e.target.value;
+                      setTimeframe(nextTf);
+                      const sym = symbolInput.trim() || currentAsset.symbol;
+                      if (sym) void loadLiveMarket(sym, nextTf, currentAsset.provider || 'auto');
+                    }}
+                    title="Temporalidad"
+                    className="px-2 py-1 text-[11px] font-mono rounded bg-[#0B101B] border border-slate-700 text-slate-200 focus:outline-none"
+                  >
+                    {WYCKOFF_TIMEFRAMES.map((t) => (
+                      <option key={t.value} value={t.value}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                  {overlayChips.map((chip) => {
+                    const active = overlays[chip.key];
+                    return (
+                      <button
+                        key={chip.key}
+                        type="button"
+                        title={chip.title}
+                        onClick={() =>
+                          setOverlays((prev) => ({ ...prev, [chip.key]: !prev[chip.key] }))
+                        }
+                        className={`px-2 py-1 text-[10.5px] font-semibold rounded border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-blue-600/20 border-blue-500/60 text-blue-300'
+                            : 'bg-[#0B101B] border-slate-800 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {chip.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setChartTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+                  className="p-1 rounded border border-slate-700 bg-[#0B101B] text-slate-300 hover:text-white cursor-pointer"
+                  title="Cambiar tema del gráfico (Oscuro / Claro)"
+                >
+                  {chartTheme === 'dark' ? (
+                    <Sun className="w-3.5 h-3.5" />
+                  ) : (
+                    <Moon className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              </div>
+            )}
+            <div className="flex-1 flex flex-col xl:flex-row min-w-0 min-h-0">
+              {/* BARRA LATERAL IZQUIERDA: HERRAMIENTAS DE DIBUJO */}
+              <aside className="flex xl:flex-col items-center gap-1 p-1.5 border-b xl:border-b-0 xl:border-r border-slate-800 bg-[#0F1523] overflow-x-auto xl:overflow-y-auto shrink-0 xl:w-[66px]">
           {drawingTools.map((tool) => (
             <button
               key={tool.id}
@@ -1971,6 +2081,9 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
             </span>
           </div>
         </main>
+            </div>
+          </div>
+        </DetachableChartHost>
 
         {/* PANEL DERECHO: 5 PESTAÑAS METODOLÓGICAS */}
         <WyckoffRightPanel
@@ -2081,6 +2194,7 @@ export const WyckoffStudioWorkspace: React.FC<WyckoffStudioWorkspaceProps> = ({
       <WyckoffFloatingHelpCard
         descriptor={dynamicHelpEnabled ? canvasHoverCard?.descriptor || null : null}
         anchor={dynamicHelpEnabled ? canvasHoverCard?.anchor || null : null}
+        targetWindow={chartPopout.popupWindow}
         onMouseEnterCard={() => {
           hoveringHelpCardRef.current = true;
           if (hoverCloseTimerRef.current !== null) {

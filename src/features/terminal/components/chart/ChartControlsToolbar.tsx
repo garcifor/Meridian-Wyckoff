@@ -8,6 +8,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { DetachChartButton } from '../../../../components/DetachableChartWindow';
 import type { CandleInterval, ChartPeriod } from '../../../../types/market';
 import {
   CANDLE_INTERVAL_OPTIONS,
@@ -65,6 +66,9 @@ interface ChartControlsToolbarProps {
   onToggleMacd: () => void;
   onToggleSupportResistance: () => void;
   onToggleWyckoff?: () => void;
+  isDetached?: boolean;
+  onDetachChart?: () => void;
+  onReattachChart?: () => void;
 }
 
 export const ChartControlsToolbar: React.FC<ChartControlsToolbarProps> = ({
@@ -103,6 +107,9 @@ export const ChartControlsToolbar: React.FC<ChartControlsToolbarProps> = ({
   onToggleMacd,
   onToggleSupportResistance,
   onToggleWyckoff,
+  isDetached = false,
+  onDetachChart,
+  onReattachChart,
 }) => {
   return (
     <div className="px-4 py-2.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2.5">
@@ -347,6 +354,16 @@ export const ChartControlsToolbar: React.FC<ChartControlsToolbarProps> = ({
             <Compass className="w-3 h-3" aria-hidden="true" />
             <span>Wyckoff</span>
           </button>
+        )}
+
+        {onDetachChart && onReattachChart && (
+          <DetachChartButton
+            isDetached={isDetached}
+            onDetach={onDetachChart}
+            onReattach={onReattachChart}
+            accent="blue"
+            compact
+          />
         )}
       </div>
     </div>

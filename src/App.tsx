@@ -45,7 +45,9 @@ export default function App() {
   const [isFavoritesModalOpen, setIsFavoritesModalOpen] = useState(false);
 
   useEffect(() => {
-    if (activeSection === 'wyckoff') {
+    if (activeSection === 'terminal') {
+      requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
+    } else if (activeSection === 'wyckoff') {
       setHasVisitedWyckoff(true);
       // Ensure Canvas recomputes dimensions after becoming visible
       requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
@@ -234,7 +236,7 @@ export default function App() {
       />
 
       <main className="flex-1 flex flex-col min-h-0">
-        {activeSection === 'terminal' && (
+        <div className={activeSection === 'terminal' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}>
           <TerminalWorkspace
             allAssets={market.allAssets}
             favorites={watchlist.favorites}
@@ -288,7 +290,7 @@ export default function App() {
               })
             }
           />
-        )}
+        </div>
 
         {hasVisitedWyckoff && (
           <div className={activeSection === 'wyckoff' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}>

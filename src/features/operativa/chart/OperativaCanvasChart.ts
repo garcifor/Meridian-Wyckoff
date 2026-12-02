@@ -188,6 +188,28 @@ export class OperativaCanvasChart {
     this.resizeObserver = null;
   }
 
+  private _getWin(): Window {
+    return this.canvas.ownerDocument?.defaultView || window;
+  }
+
+  attachCanvas(canvas: HTMLCanvasElement) {
+    if (this.canvas === canvas) {
+      this.resize();
+      return;
+    }
+    this.destroy();
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas 2D context not available');
+    this.canvas = canvas;
+    this.ctx = ctx;
+    this.isPanning = false;
+    this.draggingHandle = null;
+    this.draggingPreviewPrice = null;
+    this.mouse.inside = false;
+    this._bindEvents();
+    this.resize();
+  }
+
   setData(candles: WyckoffCandle[], decimals = 2, resetView = true) {
     this.candles = candles || [];
     this.decimals = decimals;
@@ -240,7 +262,7 @@ export class OperativaCanvasChart {
   resize() {
     const parent = this.canvas.parentElement;
     if (!parent) return;
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = this._getWin().devicePixelRatio || 1;
     const w = parent.clientWidth;
     const h = parent.clientHeight;
     if (w <= 0 || h <= 0) return;
@@ -1282,13 +1304,18 @@ export class OperativaCanvasChart {
 
   private _bindEvents() {
     const el = this.canvas;
+    const win = this._getWin();
     const onResize = () => this.resize();
-    window.addEventListener('resize', onResize);
-    this.boundHandlers.push(() => window.removeEventListener('resize', onResize));
+    win.addEventListener('resize', onResize);
+    this.boundHandlers.push(() => win.removeEventListener('resize', onResize));
 
-    if (typeof ResizeObserver !== 'undefined' && el.parentElement) {
-      this.resizeObserver = new ResizeObserver(() => this.resize());
-      this.resizeObserver.observe(el.parentElement);
+    const ResizeObs =
+      (win as Window & typeof globalThis).ResizeObserver ||
+      (typeof ResizeObserver !== 'undefined' ? ResizeObserver : null);
+    if (ResizeObs && el.parentElement) {
+      const ro = new ResizeObs(() => this.resize());
+      ro.observe(el.parentElement);
+      this.resizeObserver = ro;
     }
 
     const onMouseMove = (e: MouseEvent) => {
@@ -1394,8 +1421,8 @@ export class OperativaCanvasChart {
         }
       }
     };
-    window.addEventListener('mouseup', onMouseUp);
-    this.boundHandlers.push(() => window.removeEventListener('mouseup', onMouseUp));
+    win.addEventListener('mouseup', onMouseUp);
+    this.boundHandlers.push(() => win.removeEventListener('mouseup', onMouseUp));
 
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();

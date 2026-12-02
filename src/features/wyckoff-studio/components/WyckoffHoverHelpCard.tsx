@@ -9,6 +9,7 @@ import {
 interface WyckoffFloatingHelpProps {
   descriptor: WyckoffHoverDescriptor | null;
   anchor: { x: number; y: number } | null;
+  targetWindow?: Window | null;
   onMouseEnterCard: () => void;
   onMouseLeaveCard: () => void;
   onDismiss: () => void;
@@ -22,6 +23,7 @@ const MARGIN = 12;
 export const WyckoffFloatingHelpCard: React.FC<WyckoffFloatingHelpProps> = ({
   descriptor,
   anchor,
+  targetWindow,
   onMouseEnterCard,
   onMouseLeaveCard,
   onDismiss,
@@ -29,8 +31,11 @@ export const WyckoffFloatingHelpCard: React.FC<WyckoffFloatingHelpProps> = ({
 }) => {
   if (!descriptor || !anchor || typeof document === 'undefined') return null;
 
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
+  const hostWin = targetWindow && !targetWindow.closed ? targetWindow : window;
+  const hostBody = hostWin.document?.body || document.body;
+
+  const vw = hostWin.innerWidth;
+  const vh = hostWin.innerHeight;
   const width = Math.min(CARD_WIDTH, vw - MARGIN * 2);
 
   // Posicionar a la derecha del punto si cabe; si no, a la izquierda
@@ -113,7 +118,7 @@ export const WyckoffFloatingHelpCard: React.FC<WyckoffFloatingHelpProps> = ({
         </button>
       </div>
     </div>,
-    document.body
+    hostBody
   );
 };
 

@@ -1,5 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Info } from 'lucide-react';
+import {
+  DetachableChartHost,
+  useDetachableWindow,
+} from './DetachableChartWindow';
 import { CandlestickSvgCanvas } from '../features/terminal/components/chart/CandlestickSvgCanvas';
 import {
   ChartControlsToolbar,
@@ -113,6 +117,7 @@ export const TechnicalChart: React.FC<TechnicalChartProps> = ({
   const timelineRef = useRef<HTMLDivElement>(null);
 
   const [width, setWidth] = useState(860);
+  const [containerHeight, setContainerHeight] = useState(0);
   const [internalShowWyckoff, setInternalShowWyckoff] = useState(false);
   const showWyckoff = controlledShowWyckoff ?? internalShowWyckoff;
   const handleToggleWyckoff = controlledOnToggleWyckoff ?? (() => setInternalShowWyckoff((v) => !v));
@@ -217,18 +222,35 @@ export const TechnicalChart: React.FC<TechnicalChartProps> = ({
     }
   }, [ticker, activeSeries.length, chartPeriod, candleInterval, isExactRangeCandles]);
 
+  const intervalLabel =
+    CANDLE_INTERVAL_OPTIONS.find((opt) => opt.value === candleInterval)?.label ?? candleInterval;
+
+  const popout = useDetachableWindow({
+    windowName: 'meridian-popout-terminal',
+    title: `Meridian Wyckoff — Terminal · ${ticker} (${intervalLabel})`,
+    defaultWidth: 1280,
+    defaultHeight: 800,
+  });
+
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+    const targetWin = el.ownerDocument?.defaultView || window;
     const updateSize = () => {
       const next = Math.max(320, Math.floor(el.clientWidth));
       setWidth(next);
+      setContainerHeight(Math.max(0, Math.floor(el.clientHeight)));
     };
     updateSize();
-    const ro = new ResizeObserver(updateSize);
+    const ResizeObs = (targetWin as Window & typeof globalThis).ResizeObserver || ResizeObserver;
+    const ro = new ResizeObs(updateSize);
     ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+    targetWin.addEventListener('resize', updateSize);
+    return () => {
+      ro.disconnect();
+      targetWin.removeEventListener('resize', updateSize);
+    };
+  }, [popout.isDetached]);
 
   const computed = useMemo(() => {
     const closes = activeSeries.map((b) => b.close);
@@ -319,11 +341,14 @@ export const TechnicalChart: React.FC<TechnicalChartProps> = ({
   const padLeft = 14;
   const padRight = 68;
   const plotWidth = Math.max(180, width - padLeft - padRight);
-  const mainHeight = 280;
   const rsiHeight = showRsi ? 84 : 0;
   const stochHeight = showStochastic ? 84 : 0;
   const macdHeight = showMacd ? 84 : 0;
   const axisHeight = 24;
+  const mainHeight =
+    popout.isDetached && containerHeight > 0
+      ? Math.max(260, containerHeight - rsiHeight - stochHeight - macdHeight - axisHeight - 4)
+      : 280;
 
   const widthRef = useRef(width);
   widthRef.current = width;
@@ -357,11 +382,12 @@ export const TechnicalChart: React.FC<TechnicalChartProps> = ({
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, []);
+  }, [popout.isDetached]);
 
   const dragStateRef = useRef({ active: false, startX: 0, origStart: 0, origEnd: 0 });
 
   useEffect(() => {
+    const targetWin = containerRef.current?.ownerDocument?.defaultView || window;
     const onWindowMouseMove = (e: MouseEvent) => {
       if (!dragStateRef.current.active) return;
       const dx = e.clientX - dragStateRef.current.startX;
@@ -384,13 +410,13 @@ export const TechnicalChart: React.FC<TechnicalChartProps> = ({
         setIsDragging(false);
       }
     };
-    window.addEventListener('mousemove', onWindowMouseMove);
-    window.addEventListener('mouseup', onWindowMouseUp);
+    targetWin.addEventListener('mousemove', onWindowMouseMove);
+    targetWin.addEventListener('mouseup', onWindowMouseUp);
     return () => {
-      window.removeEventListener('mousemove', onWindowMouseMove);
-      window.removeEventListener('mouseup', onWindowMouseUp);
+      targetWin.removeEventListener('mousemove', onWindowMouseMove);
+      targetWin.removeEventListener('mouseup', onWindowMouseUp);
     };
-  }, []);
+  }, [popout.isDetached]);
 
   const handleSvgMouseDown = (e: React.MouseEvent<SVGSVGElement>) => {
     if (e.button !== 0) return;
@@ -540,12 +566,23 @@ export const TechnicalChart: React.FC<TechnicalChartProps> = ({
   const canPanLeft = safeVp.start > 0;
   const canPanRight = safeVp.end < activeSeries.length;
 
-  const intervalLabel =
-    CANDLE_INTERVAL_OPTIONS.find((opt) => opt.value === candleInterval)?.label ?? candleInterval;
   const srcInfo = getMainChartSourceInfo(candleInterval, dataSource);
 
   return (
-    <div className="bg-[#111827] border border-slate-800 rounded-lg overflow-hidden">
+    <DetachableChartHost
+      controller={popout}
+      moduleLabel="Terminal"
+      subtitle={`${ticker} · ${assetName} · ${intervalLabel}`}
+      accent="blue"
+      placeholderClassName="min-h-[260px]"
+    >
+      <div
+        className={`bg-[#111827] overflow-hidden ${
+          popout.isDetached
+            ? 'flex-1 min-h-0 flex flex-col'
+            : 'border border-slate-800 rounded-lg'
+        }`}
+      >
       <ChartMarketSearchBar
         ticker={ticker}
         assetName={assetName}
@@ -594,6 +631,9 @@ export const TechnicalChart: React.FC<TechnicalChartProps> = ({
         onToggleMacd={() => setShowMacd((v) => !v)}
         onToggleSupportResistance={() => setShowSupportResistance((v) => !v)}
         onToggleWyckoff={controlledOnToggleWyckoff ? handleToggleWyckoff : undefined}
+        isDetached={popout.isDetached}
+        onDetachChart={popout.detach}
+        onReattachChart={popout.reattach}
       />
 
       {showSupportResistance && (
@@ -641,7 +681,9 @@ export const TechnicalChart: React.FC<TechnicalChartProps> = ({
       {/* Responsive SVG Canvas with Drag-Pan & Wheel Zoom */}
       <div
         ref={containerRef}
-        className={`w-full select-none ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
+        className={`w-full select-none ${
+          popout.isDetached ? 'flex-1 min-h-[280px] overflow-hidden' : ''
+        } ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
       >
         <CandlestickSvgCanvas
           width={width}
@@ -759,6 +801,7 @@ export const TechnicalChart: React.FC<TechnicalChartProps> = ({
           </p>
         )}
       </div>
-    </div>
+      </div>
+    </DetachableChartHost>
   );
 };

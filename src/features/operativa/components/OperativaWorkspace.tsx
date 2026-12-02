@@ -31,6 +31,11 @@ import type {
 } from '../../../../server/trading/types';
 import type { AssetProfile, FavoriteAsset } from '../../../types/market';
 import {
+  DetachableChartHost,
+  DetachChartButton,
+  useDetachableWindow,
+} from '../../../components/DetachableChartWindow';
+import {
   isSameSyncedAsset,
   type SharedLiveQuote,
 } from '../../../shared/contracts/liveQuote';
@@ -196,6 +201,14 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
   >('all');
   const [bottomCollapsed, setBottomCollapsed] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  const chartPopout = useDetachableWindow({
+    windowName: 'meridian-popout-operativa',
+    title: `Meridian Wyckoff — Operativa · ${symbol} (${timeframe})`,
+    defaultWidth: 1320,
+    defaultHeight: 840,
+  });
+  const effectiveActive = isActive || chartPopout.isDetached;
 
   const currentPrice = useMemo(
     () => liveQuote?.price ?? (candles.length ? candles[candles.length - 1].close : 0),
@@ -479,6 +492,16 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
     };
   }, []);
 
+  // Re-attach existing chart instance seamlessly when moving between main window and floating popup
+  useEffect(() => {
+    const chart = chartRef.current;
+    const canvas = canvasRef.current;
+    if (!chart || !canvas) return;
+    chart.attachCanvas(canvas);
+    const rafId = requestAnimationFrame(() => chart.resize());
+    return () => cancelAnimationFrame(rafId);
+  }, [chartPopout.isDetached]);
+
   // Sync indicators to chart
   useEffect(() => {
     chartRef.current?.setIndicators(indicators);
@@ -572,14 +595,14 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
 
   // Sync when user changes asset in Terminal or Wyckoff Studio
   useEffect(() => {
-    if (!isActive || !initializedRef.current) return;
+    if (!effectiveActive || !initializedRef.current) return;
     if (
       syncedAsset.ticker &&
       normalizeAssetSyncKey(syncedAsset.ticker) !== normalizeAssetSyncKey(symbol)
     ) {
       void loadMarketData(syncedAsset.ticker, timeframe, true, false);
     }
-  }, [isActive, syncedAsset.ticker, symbol, timeframe, loadMarketData]);
+  }, [effectiveActive, syncedAsset.ticker, symbol, timeframe, loadMarketData]);
 
   // Handle launchRequest (from Terminal, Wyckoff Studio, or Carteras)
   useEffect(() => {
@@ -672,13 +695,13 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
     setLiveQuote(sharedLiveQuote);
     chartRef.current?.updateLiveQuote(sharedLiveQuote);
 
-    if (isActive && autoRefresh) {
+    if (effectiveActive && autoRefresh) {
       sharedTickCounterRef.current += 1;
       if (sharedTickCounterRef.current % 2 === 0) {
         void evaluateLiveQuoteOrders(symbol, sharedLiveQuote);
       }
     }
-  }, [sharedLiveQuote, symbol, isActive, autoRefresh, evaluateLiveQuoteOrders]);
+  }, [sharedLiveQuote, symbol, effectiveActive, autoRefresh, evaluateLiveQuoteOrders]);
 
   // Cotización ligera en tiempo real (fallback cuando el símbolo difiere del hub o live hub está pausado)
   const fetchLiveQuoteTick = useCallback(
@@ -706,7 +729,7 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
 
   // Auto-refresh en tiempo real: reutiliza el hub 3s cuando el activo coincide y refresca velas cada 15s
   useEffect(() => {
-    if (!isActive || !autoRefresh || !symbol) return;
+    if (!effectiveActive || !autoRefresh || !symbol) return;
     const hubCoversSymbol = isLiveStreaming && isSameSyncedAsset(syncedAsset.ticker, symbol);
     let tickCount = 0;
     let quoteTimer: number | null = null;
@@ -725,7 +748,7 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
       window.clearInterval(candleTimer);
     };
   }, [
-    isActive,
+    effectiveActive,
     autoRefresh,
     isLiveStreaming,
     syncedAsset.ticker,
@@ -739,7 +762,7 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
   useEffect(() => {
     const id = requestAnimationFrame(() => chartRef.current?.resize());
     return () => cancelAnimationFrame(id);
-  }, [drawerOpen, bottomCollapsed, isActive]);
+  }, [drawerOpen, bottomCollapsed, effectiveActive]);
 
   // Submit order
   const handleSubmitOrder = async () => {
@@ -1290,13 +1313,71 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
             <SlidersHorizontal className="w-3.5 h-3.5" />
             <span>Ticket</span>
           </button>
+          <DetachChartButton
+            isDetached={chartPopout.isDetached}
+            onDetach={chartPopout.detach}
+            onReattach={chartPopout.reattach}
+            accent="emerald"
+            compact
+          />
         </div>
       </div>
 
       {/* ZONA CENTRAL: GRAN GRÁFICO + VENTANA DESPLEGABLE DE AJUSTE FINAL */}
       <div className="flex-1 flex min-h-0 relative overflow-hidden">
-        <div className="flex-1 flex flex-col min-w-0 min-h-0">
-          {/* Tira de lectura OHLCV + Precio en tiempo real + Bid / Ask */}
+        <DetachableChartHost
+          controller={chartPopout}
+          moduleLabel="Operativa"
+          subtitle={`${symbol} · ${assetName} · ${timeframe}`}
+          accent="emerald"
+          placeholderClassName="flex-1 min-h-[280px] m-4"
+        >
+          <div className="flex-1 flex flex-col min-w-0 min-h-0">
+            {chartPopout.isDetached && (
+              <div className="px-3 py-1.5 border-b border-slate-800 bg-[#0F1523] flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-1">
+                  {TIMEFRAMES.map((tf) => (
+                    <button
+                      key={tf.value}
+                      type="button"
+                      onClick={() => {
+                        setTimeframe(tf.value);
+                        void loadMarketData(symbol, tf.value, true, false);
+                      }}
+                      className={`px-2 py-0.5 text-[11px] font-mono rounded border cursor-pointer ${
+                        timeframe === tf.value
+                          ? 'bg-blue-600/25 border-blue-500 text-blue-200 font-semibold'
+                          : 'bg-[#0B101B] border-slate-800 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {tf.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  {indicatorChips.map((chip) => {
+                    const on = indicators[chip.key];
+                    return (
+                      <button
+                        key={chip.key}
+                        type="button"
+                        onClick={() =>
+                          setIndicators((prev) => ({ ...prev, [chip.key]: !prev[chip.key] }))
+                        }
+                        className={`px-2 py-0.5 text-[10.5px] font-mono font-semibold rounded border transition cursor-pointer ${
+                          on
+                            ? 'bg-sky-600/20 border-sky-500/60 text-sky-200'
+                            : 'bg-[#0B101B] border-slate-800 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {chip.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+            {/* Tira de lectura OHLCV + Precio en tiempo real + Bid / Ask */}
           <div className="px-3 py-1 border-b border-slate-800/80 bg-[#0B101B] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-300 shrink-0">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
               <strong className="text-white">
@@ -1347,7 +1428,8 @@ export const OperativaWorkspace: React.FC<OperativaWorkspaceProps> = ({
               </div>
             )}
           </div>
-        </div>
+          </div>
+        </DetachableChartHost>
 
         {/* Ventana desplegable de ajuste final */}
         <OrderTicketDrawer
