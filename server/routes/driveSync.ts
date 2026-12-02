@@ -93,6 +93,7 @@ export function detectCloudDriveMounts(forceRefresh = false): DesktopDriveMountC
         'I',
         'J',
         'K',
+        'L',
         'D',
         'E',
         'F',

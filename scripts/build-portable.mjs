@@ -27,7 +27,7 @@ function parseArgs(argv) {
 function detectGoogleDriveBase() {
   if (process.platform === 'win32') {
     const letters = [
-      'G', 'M', 'H', 'I', 'J', 'K', 'D', 'E', 'F',
+      'G', 'M', 'H', 'I', 'J', 'K', 'L', 'D', 'E', 'F',
       'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z',
     ];
     for (const letter of letters) {
